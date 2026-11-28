@@ -2,6 +2,7 @@
 TerraTwin — Growing a Greener Tomorrow
 Includes:
 - Chic sage / olive / forest / warm-brown / cream palette with high-contrast dark text
+- Bottom navigation bar with icons for mobile-style ergonomics
 - Local SQLite storage for accounts, garden plants, calendar events/reminders, task completions, compost & outcomes
 - Today: Daylio/Google-style calendar grid + Google-style event composer (with categories) + active & complete checklist views
 - Compost: Typable materials (kg), recipe pie chart, optional Day 3/Day 7 temperature check, Turned vs. Unturned + 21-day box grid
@@ -59,6 +60,7 @@ st.markdown(
         background-color: var(--cream) !important;
         color: var(--ink) !important;
         font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+        padding-bottom: 5.75rem !important;
     }
 
     p, span, label, div, li, caption, .stMarkdown, .stCaption,
@@ -114,6 +116,27 @@ st.markdown(
         padding: 10px 8px;
         margin-bottom: 8px;
         text-align: center;
+    }
+
+    /* Dock the section switcher at the bottom like a mobile app bar */
+    div[data-testid="stHorizontalBlock"]:has(button[key^="main_nav_"]) {
+        position: fixed !important;
+        bottom: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        z-index: 999 !important;
+        background-color: var(--cream) !important;
+        border-top: 1.5px solid var(--sage) !important;
+        padding: 8px 10px 10px 10px !important;
+        margin: 0 !important;
+        box-shadow: 0 -4px 14px rgba(41, 45, 39, 0.08) !important;
+    }
+
+    button[key^="main_nav_"] {
+        font-size: 0.76rem !important;
+        padding: 6px 4px !important;
+        border-radius: 10px !important;
+        white-space: nowrap !important;
     }
 
     .stButton > button {
@@ -239,7 +262,6 @@ def _init_db() -> None:
                 )
                 """
             )
-            # Ensure default guest/demo account exists
             existing = conn.execute("SELECT username FROM users WHERE username = 'ria_gardener'").fetchone()
             if not existing:
                 conn.execute(
@@ -560,12 +582,10 @@ def _all_tasks_on_date(
 
 
 def _add_full_growth_cycle_to_calendar(plant: Dict, planted_on: date, note: str = "") -> int:
-    """Adds plant-specific growth milestones and weekly care checks through maturity into the calendar."""
     stages = get_plant_growth_stages(plant)
     added = 0
     plant_lbl = f"{plant['emoji']} {plant['name']}"
 
-    # Add stage milestones across the plant's timeline
     day_cursor = 1
     for stg in stages:
         target_d = planted_on + timedelta(days=day_cursor - 1)
@@ -584,7 +604,6 @@ def _add_full_growth_cycle_to_calendar(plant: Dict, planted_on: date, note: str 
         next_max = min(stg["max_day"], 120)
         day_cursor = max(day_cursor + 7, next_max + 1)
 
-    # Also add weekly care checkpoints for the first 8 weeks (or up to maturity cap)
     for wk in range(1, 9):
         wk_day = wk * 7
         target_wk = planted_on + timedelta(days=wk_day)
@@ -606,7 +625,6 @@ def _add_full_growth_cycle_to_calendar(plant: Dict, planted_on: date, note: str 
 
 
 def _render_daylio_google_calendar(focus_day: date) -> None:
-    """Daylio / Google-style monthly calendar with task counters, navigation, and quick selection."""
     year, month = focus_day.year, focus_day.month
     nav_l, nav_mid, nav_r = st.columns([1.2, 2.6, 1.2])
     with nav_l:
@@ -675,8 +693,6 @@ def _build_backup_payload() -> Dict:
 
 
 def _render_account_and_insights_panel() -> None:
-    """Sign in / Sign up / My Account, JSON/CSV Backup & Restore, and Garden Analysis Report."""
-    st.markdown("---")
     st.markdown("## My Account, Backup & Garden Report")
 
     u = st.session_state.current_user
@@ -843,10 +859,7 @@ def _render_account_and_insights_panel() -> None:
                 st.error(f"Could not restore backup: {exc}")
 
 
-_load_initial_state()
-
-
-# ==================== TOP HEADER & FOUR MAIN SECTIONS ====================
+# ==================== TOP HEADER ====================
 st.markdown(
     """
     <div class="tt-card-sage" style="display:flex; justify-content:space-between; align-items:center;">
@@ -865,27 +878,6 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-
-nav_cols = st.columns(5)
-for col, (s_key, s_label) in zip(
-    nav_cols,
-    [
-        ("Today", "🌱 Today"),
-        ("Compost", "♻️ Compost"),
-        ("My Plants", "🪴 My Plants"),
-        ("Plant Doctor", "🩺 Plant Doctor"),
-        ("Account", "👤 Account"),
-    ],
-):
-    with col:
-        if st.button(
-            s_label,
-            key=f"main_nav_{s_key}",
-            use_container_width=True,
-            type="primary" if st.session_state.main_section == s_key else "secondary",
-        ):
-            st.session_state.main_section = s_key
-            st.rerun()
 
 section = st.session_state.main_section
 
@@ -914,7 +906,7 @@ if section == "Today":
     if view_mode == "Active checklist":
         if not day_tasks:
             st.markdown(
-                '<div class="tt-card">No tasks scheduled for this date yet. Add plants in <b>My Plants</b> or add an event on the calendar below.</div>',
+                '<div class="tt-card">No tasks scheduled for this date yet. Add plants in <b>Plants</b> or add an event on the calendar below.</div>',
                 unsafe_allow_html=True,
             )
         else:
@@ -935,7 +927,6 @@ if section == "Today":
                     st.session_state.task_completions[t["key"]] = new_done
                     _save_task_completion(t["key"], new_done)
     else:
-        # Complete checklist across today's tasks + all completed/scheduled items
         st.markdown("#### Complete Checklist")
         if not day_tasks:
             st.caption("No tasks for this selected date.")
@@ -1007,7 +998,6 @@ if section == "Today":
                 unsafe_allow_html=True,
             )
 
-    # Google Calendar–style event / reminder creator
     st.markdown("#### Add Calendar Event, Log, or Custom Task")
     with st.container():
         st.markdown("<div class='tt-card-brown'><b>New Calendar Entry</b></div>", unsafe_allow_html=True)
@@ -1159,7 +1149,6 @@ elif section == "Compost":
             unsafe_allow_html=True,
         )
 
-    # 21-day timeline in calendar-like boxes
     st.markdown("### 21-day timeline (Turned pile)")
     st.caption("Each box shows the day, estimated centre temperature, lowest air %, and suggested turning days.")
     for row_start in range(0, 21, 7):
@@ -1246,7 +1235,7 @@ elif section == "My Plants":
 
         b_c1, b_c2, b_c3 = st.columns([2, 1.5, 1])
         with b_c1:
-            if st.button(f"Add growth reminders to calendar", key=f"sync_cal_{idx}", type="primary", use_container_width=True):
+            if st.button("Add growth reminders to calendar", key=f"sync_cal_{idx}", type="primary", use_container_width=True):
                 cnt_added = _add_full_growth_cycle_to_calendar(pl, p_dt, gp.get("note", ""))
                 st.success(f"Added {cnt_added} reminders for {pl['name']} to your calendar!")
         with b_c2:
@@ -1427,3 +1416,26 @@ elif section == "Plant Doctor":
 # ==================== 5. ACCOUNT, BACKUP & GARDEN REPORT ====================
 elif section == "Account":
     _render_account_and_insights_panel()
+
+
+# ==================== BOTTOM NAVIGATION BAR WITH ICONS ====================
+nav_cols = st.columns(5)
+for col, (s_key, s_label) in zip(
+    nav_cols,
+    [
+        ("Today", "🌱 Today"),
+        ("Compost", "♻️ Compost"),
+        ("My Plants", "🪴 Plants"),
+        ("Plant Doctor", "🩺 Doctor"),
+        ("Account", "👤 Me"),
+    ],
+):
+    with col:
+        if st.button(
+            s_label,
+            key=f"main_nav_{s_key}",
+            use_container_width=True,
+            type="primary" if st.session_state.main_section == s_key else "secondary",
+        ):
+            st.session_state.main_section = s_key
+            st.rerun()
