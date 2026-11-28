@@ -1,7 +1,14 @@
 """
-TerraTwin v3.0 — Growing a Greener Tomorrow
-Complete Calendar (Daylio x Google Calendar), Plant Growth Timelines,
-21-Day Turned Pile Timeline, Unified Checklists & Garden Health Report.
+TerraTwin — Growing a Greener Tomorrow
+Preserves existing compost pie chart, material inputs, optional Day 3/7 temps,
+Turned vs Unturned simulation, Plant Doctor, and core TerraTwin features,
+while integrating:
+- Daylio x Google Calendar (Day, 3-Day, Week, Month, Agenda + indicators + search/filter)
+- Google Calendar-style event/entry creation (+ button)
+- Daily Garden Checklist + Complete Checklist system
+- Your Plants & Growth Timelines with automatic calendar sync
+- 21-Day Timeline – Turned Pile calendar boxes & daily compost log
+- Intelligent Garden Health Report with visual analytics & historical snapshots
 """
 
 import calendar
@@ -25,7 +32,7 @@ from plant_doctor_db import (
 from plants_db import PLANTS_DB
 
 st.set_page_config(
-    page_title="TerraTwin v3.0 — Growing a Greener Tomorrow",
+    page_title="TerraTwin — Growing a Greener Tomorrow",
     page_icon="🌿",
     layout="centered",
     initial_sidebar_state="collapsed",
@@ -2019,10 +2026,11 @@ def _render_my_plants_and_timelines() -> None:
                     st.rerun()
 
 
-# ==================== 21-DAY TIMELINE – TURNED PILE ====================
+# ==================== COMPOST (PIE CHART + ORIGINAL + 21-DAY TURNED PILE) ====================
 def _render_compost_and_21d_timeline() -> None:
-    st.markdown("## Compost & 21-Day Timeline – Turned Pile")
-    st.caption("Enter materials, analyse your mix, and manage your 21-day turned pile in a calendar box grid.")
+    st.markdown("## Compost")
+    st.markdown("### Your compost mix")
+    st.caption("Enter the materials you currently have (kg). You do not need to fill every field.")
 
     mat_keys = list(MATERIAL_LABELS.keys())
     cols = st.columns(2)
@@ -2042,7 +2050,7 @@ def _render_compost_and_21d_timeline() -> None:
     with cs_c2:
         st.session_state.compost_method_label = st.selectbox("Compost method", ["Turned Pile", "Thermophilic Turned Bin"], key="c21_method")
 
-    if st.button("Analyse my materials & sync 21-day calendar", type="primary", use_container_width=True):
+    if st.button("Analyse my materials", type="primary", use_container_width=True):
         st.session_state.analysed_weights = dict(st.session_state.waste_weights)
         _save_compost_state_db(
             st.session_state.analysed_weights,
@@ -2057,9 +2065,12 @@ def _render_compost_and_21d_timeline() -> None:
         st.success(f"Analysed mix and synced {n_c} compost days to the central calendar!")
 
     mix = analyze_mix(st.session_state.analysed_weights)
+
+    # Restored Mixing Recipe Pie Chart
+    st.markdown("### Mixing recipe")
     rec_items = {MATERIAL_LABELS.get(k, k): v for k, v in mix.recommended_weights.items() if v > 0}
     if rec_items:
-        fig, ax = plt.subplots(figsize=(5.4, 3.2))
+        fig, ax = plt.subplots(figsize=(5.4, 3.4))
         fig.patch.set_facecolor("#FFFFFF")
         ax.set_facecolor("#FFFFFF")
         colors = ["#344E41", "#76543B", "#606C38", "#A3B18A", "#8B6B4A", "#4A6B5D", "#9B7B56", "#BAC6A5"]
@@ -2069,9 +2080,9 @@ def _render_compost_and_21d_timeline() -> None:
             autopct="%1.0f%%",
             startangle=140,
             colors=colors[: len(rec_items)],
-            textprops={"color": "#292D27", "fontsize": 8.5},
+            textprops={"color": "#292D27", "fontsize": 9},
         )
-        ax.set_title("Recommended Mixing Recipe", color="#344E41", fontsize=10.5, fontweight="bold")
+        ax.set_title("Recommended Mixing Recipe", color="#344E41", fontsize=11, fontweight="bold")
         st.pyplot(fig)
         plt.close(fig)
 
@@ -2087,17 +2098,37 @@ def _render_compost_and_21d_timeline() -> None:
         unsafe_allow_html=True,
     )
 
+    st.markdown("### Optional temperature check")
+    st.caption("Optional: If you have a compost thermometer, enter your Day 3 and Day 7 centre readings. Skip if you don't have one.")
     t_c1, t_c2 = st.columns(2)
     with t_c1:
-        st.session_state.day3_temp = st.number_input("Optional Day 3 centre reading (°C)", min_value=0.0, max_value=80.0, value=float(st.session_state.day3_temp), step=0.5)
+        st.session_state.day3_temp = st.number_input("Day 3 centre reading (°C)", min_value=0.0, max_value=80.0, value=float(st.session_state.day3_temp), step=0.5)
     with t_c2:
-        st.session_state.day7_temp = st.number_input("Optional Day 7 centre reading (°C)", min_value=0.0, max_value=80.0, value=float(st.session_state.day7_temp), step=0.5)
+        st.session_state.day7_temp = st.number_input("Day 7 centre reading (°C)", min_value=0.0, max_value=80.0, value=float(st.session_state.day7_temp), step=0.5)
+    _save_compost_state_db(
+        st.session_state.analysed_weights,
+        st.session_state.day3_temp,
+        st.session_state.day7_temp,
+        st.session_state.compost_start_date.isoformat(),
+        st.session_state.compost_method_label,
+    )
 
     obs_temp: Optional[tuple] = None
     if st.session_state.day7_temp > 0:
         obs_temp = (7, float(st.session_state.day7_temp))
     elif st.session_state.day3_temp > 0:
         obs_temp = (3, float(st.session_state.day3_temp))
+
+    st.markdown("### 21-Day Pile Simulation: Turned vs. Unturned")
+    st.markdown(
+        """
+        <div class="tt-card">
+          <b>Turned pile</b>: regular mixing for fresh air · <b>Unturned pile</b>: left unmixed ·
+          <b>Temperature</b>: estimated centre warmth · <b>Moisture</b>: wet/dry balance · <b>Turning days</b>: suggested days to mix.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     sim_turned = simulate_compost_21d(mix=mix, ambient_temp_c=28.0, enable_smart_turning=True, observed_reading=obs_temp)
     sim_unturned = simulate_compost_21d(mix=mix, ambient_temp_c=28.0, enable_smart_turning=False, observed_reading=obs_temp)
@@ -2108,9 +2139,10 @@ def _render_compost_and_21d_timeline() -> None:
             f"""
             <div class="tt-card-sage">
               <b>Turned pile</b><br>
-              • Peak temp: <b>{sim_turned.core_temp_c.max():.0f} °C</b><br>
+              • Temperature (peak): <b>{sim_turned.core_temp_c.max():.0f} °C</b><br>
               • Moisture: <b>{mix.moisture_pct:.0f}%</b> ({mix.status_label})<br>
-              • Turning days: <b>{sim_turned.turning_days if sim_turned.turning_days else "None"}</b>
+              • Turning days: <b>{sim_turned.turning_days if sim_turned.turning_days else "None needed"}</b><br>
+              • Low-air days: <b>{sim_turned.low_air_days_count} of 21</b>
             </div>
             """,
             unsafe_allow_html=True,
@@ -2120,8 +2152,9 @@ def _render_compost_and_21d_timeline() -> None:
             f"""
             <div class="tt-card-brown">
               <b>Unturned pile</b><br>
-              • Peak temp: <b>{sim_unturned.core_temp_c.max():.0f} °C</b><br>
+              • Temperature (peak): <b>{sim_unturned.core_temp_c.max():.0f} °C</b><br>
               • Moisture: <b>{mix.moisture_pct:.0f}%</b><br>
+              • Turning days: <b>None (unturned)</b><br>
               • Low-air days: <b>{sim_unturned.low_air_days_count} of 21</b>
             </div>
             """,
@@ -2129,11 +2162,11 @@ def _render_compost_and_21d_timeline() -> None:
         )
 
     st.markdown("### 21-Day Timeline – Turned Pile")
-    st.caption("Tap any day box to inspect or log temperature, moisture, odour, material added, turning, and appearance. Maturity depends on actual compost condition—not day 21 alone.")
+    st.caption("Each box shows the day, estimated centre temperature, lowest air %, and suggested turning days. Tap any day to log observations. Maturity depends on actual compost condition—not day 21 alone.")
 
     logs_21d = st.session_state.compost_21d_logs
     completed_21d_days = sum(1 for d_i in range(1, 22) if logs_21d.get(d_i, {}).get("done"))
-    st.progress(completed_21d_days / 21.0, text=f"21-day timeline progress: {completed_21d_days}/21 days checked ({int((completed_21d_days/21)*100)}%)")
+    st.progress(completed_21d_days / 21.0, text=f"21-day timeline progress: {completed_21d_days}/21 days logged ({int((completed_21d_days/21)*100)}%)")
 
     for row_start in range(0, 21, 7):
         box_cols = st.columns(7)
@@ -2163,9 +2196,9 @@ def _render_compost_and_21d_timeline() -> None:
     cur_d21 = logs_21d.get(sel_d21, {})
     is_sug_turn = sel_d21 in sim_turned.turning_days
 
-    st.markdown(f"#### Day {sel_d21} Compost Checklist & Log ({sel_d21_date.strftime('%d %b %Y')})")
+    st.markdown(f"#### Day {sel_d21} Compost Checklist & Observations ({sel_d21_date.strftime('%d %b %Y')})")
     st.markdown(
-        f"<div class='tt-card'><b>Scheduled focus:</b> {'Turn pile for aeration + moisture/temp check' if is_sug_turn else 'Moisture, odour & temperature check'} · "
+        f"<div class='tt-card'><b>Scheduled activity:</b> {'Turn pile for aeration + moisture/temp check' if is_sug_turn else 'Moisture, odour & temperature check'} · "
         f"<b>Est. core temp:</b> {sim_turned.core_temp_c[sel_d21 - 1]:.0f}°C · <b>Est. min air:</b> {sim_turned.min_oxygen_pct[sel_d21 - 1]:.0f}%</div>",
         unsafe_allow_html=True,
     )
@@ -2424,7 +2457,6 @@ def _render_garden_health_report_section() -> None:
             unsafe_allow_html=True,
         )
 
-    # Visual analytics charts
     ch1, ch2 = st.columns(2)
     with ch1:
         fig, ax = plt.subplots(figsize=(4.5, 2.8))
@@ -2468,10 +2500,9 @@ def _render_garden_health_report_section() -> None:
         ovb = cmp_opts[pb]["payload"].get("overview", {})
         st.caption(f"Report A: {ova.get('completion_rate_pct', 0)}% done, {ova.get('problem_plants', 0)} issues → Report B: {ovb.get('completion_rate_pct', 0)}% done, {ovb.get('problem_plants', 0)} issues.")
 
-    report_txt = json.dumps(rep, indent=2, default=str)
     st.download_button(
         "Download Report JSON",
-        data=report_txt,
+        data=json.dumps(rep, indent=2, default=str),
         file_name=f"terratwin_health_report_{date.today().isoformat()}.json",
         mime="application/json",
         use_container_width=True,
@@ -2587,7 +2618,7 @@ def _render_plant_doctor() -> None:
 
 # ==================== ACCOUNT & SUMMARY (ME) ====================
 def _render_account_and_insights_panel() -> None:
-    st.markdown("## My Account, Reminders & Summary")
+    st.markdown("## My Account, Backup & Garden Report")
     u = st.session_state.current_user
     c1, c2 = st.columns([3, 1])
     with c1:
@@ -2598,19 +2629,82 @@ def _render_account_and_insights_panel() -> None:
             st.session_state.dark_mode = dm_new
             st.rerun()
 
-    tab_acc, tab_rep, tab_bak = st.tabs(["🔐 My Account", "📊 Garden Summary", "💾 Backup & Restore"])
+    tab_acc, tab_rep, tab_bak = st.tabs(["🔐 Sign In / My Account", "📊 Analyzed Garden Report", "💾 Backup & Restore"])
     with tab_acc:
-        new_disp = st.text_input("Display name", value=u["display_name"], key="acc_disp_in")
-        new_spot = st.text_input("Garden spot", value=u["garden_spot"], key="acc_spot_in")
-        if st.button("Update My Account", type="primary"):
-            st.session_state.current_user["display_name"] = new_disp.strip() or u["display_name"]
-            st.session_state.current_user["garden_spot"] = new_spot.strip() or u["garden_spot"]
-            st.success("Profile updated.")
+        mode = st.radio("Account action", ["My Account profile", "Sign In", "Create Account"], horizontal=True, key="acc_mode_r")
+        if mode == "My Account profile":
+            new_disp = st.text_input("Display name", value=u["display_name"], key="acc_disp_in")
+            new_spot = st.text_input("Garden spot", value=u["garden_spot"], key="acc_spot_in")
+            if st.button("Update My Account", type="primary"):
+                st.session_state.current_user["display_name"] = new_disp.strip() or u["display_name"]
+                st.session_state.current_user["garden_spot"] = new_spot.strip() or u["garden_spot"]
+                st.success("Profile updated.")
+        elif mode == "Sign In":
+            in_user = st.text_input("Username", value="ria_gardener", key="signin_user")
+            in_pass = st.text_input("Password", type="password", key="signin_pass")
+            if st.button("Log In", type="primary"):
+                try:
+                    with sqlite3.connect(DB_FILE) as conn:
+                        row = conn.execute("SELECT username, display_name, garden_spot, password_hash FROM users WHERE username=?", (in_user.strip(),)).fetchone()
+                    if row and row[3] == _hash_pass(in_pass):
+                        st.session_state.current_user = {"username": row[0], "display_name": row[1], "garden_spot": row[2]}
+                        st.success(f"Welcome back, {row[1]}!")
+                        st.rerun()
+                    else:
+                        st.error("Check username or password.")
+                except sqlite3.Error:
+                    st.warning("Could not read user table.")
+        else:
+            su_user = st.text_input("Choose username", key="signup_user")
+            su_name = st.text_input("Your name", key="signup_name")
+            su_spot = st.text_input("Garden spot", value="Terrace", key="signup_spot")
+            su_pass = st.text_input("Create password", type="password", key="signup_pass")
+            if st.button("Sign Up", type="primary"):
+                if su_user.strip() and su_name.strip() and su_pass:
+                    try:
+                        with sqlite3.connect(DB_FILE) as conn:
+                            conn.execute(
+                                "INSERT OR REPLACE INTO users (username, display_name, garden_spot, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                                (su_user.strip(), su_name.strip(), su_spot.strip() or "Home Garden", _hash_pass(su_pass), date.today().isoformat()),
+                            )
+                        st.session_state.current_user = {"username": su_user.strip(), "display_name": su_name.strip(), "garden_spot": su_spot.strip() or "Home Garden"}
+                        st.success("Account created and signed in!")
+                        st.rerun()
+                    except sqlite3.Error:
+                        st.warning("Could not create account.")
 
     with tab_rep:
+        plant_map = {p["id"]: p for p in PLANTS_DB}
+        tracked = st.session_state.garden_plants
+        growing_list = [g for g in tracked if g.get("status", "Growing") == "Growing"]
+        ruined_list = [g for g in tracked if g.get("status") == "Ruined / Struggled"]
+        harvested_list = [g for g in tracked if g.get("status") == "Harvested / Grown"]
         done_tasks_total = sum(1 for v in st.session_state.task_completions.values() if v)
-        st.metric("Tracked Plants", len(st.session_state.garden_plants))
-        st.metric("Completed Checklist Items", done_tasks_total)
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Tracked Plants", len(tracked))
+        m2.metric("Growing Now", len(growing_list))
+        m3.metric("Grown / Harvested", len(harvested_list))
+        m4.metric("Ruined / Struggled", len(ruined_list))
+
+        growing_names = ", ".join(f"{plant_map[g['plant_id']]['emoji']} {plant_map[g['plant_id']]['name']}" for g in growing_list if g["plant_id"] in plant_map) or "None"
+        ruined_names = ", ".join(f"{plant_map[g['plant_id']]['emoji']} {plant_map[g['plant_id']]['name']}" for g in ruined_list if g["plant_id"] in plant_map) or "None"
+        grown_names = ", ".join(f"{plant_map[g['plant_id']]['emoji']} {plant_map[g['plant_id']]['name']}" for g in harvested_list if g["plant_id"] in plant_map) or "None"
+
+        st.markdown(
+            f"""
+            <div class="tt-card">
+              <b>Garden Analysis Summary</b>
+              <ul style="margin:8px 0 0 0; padding-left:18px; font-size:0.92rem;">
+                <li><b>Currently growing:</b> {growing_names}</li>
+                <li><b>Harvested / grown well:</b> {grown_names}</li>
+                <li><b>Ruined / struggled:</b> {ruined_names}</li>
+                <li><b>Completed checklist items:</b> {done_tasks_total} checked</li>
+              </ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     with tab_bak:
         payload = {
@@ -2632,7 +2726,7 @@ st.markdown(
     <div class="tt-card-sage" style="display:flex; justify-content:space-between; align-items:center;">
       <div>
         <div style="font-family:'Fraunces',serif; font-size:1.55rem; font-weight:700; color:#344E41;">
-          TerraTwin <span style="font-size:0.82rem; font-family:'Plus Jakarta Sans',sans-serif;">v3.0</span>
+          TerraTwin
         </div>
         <div style="font-size:0.88rem;">
           Growing a Greener Tomorrow — A little care, every day.
