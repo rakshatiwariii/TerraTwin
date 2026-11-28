@@ -14,18 +14,3 @@ Physics-guided composting and natural care for 50 vegetables, fruits, and flower
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
-
-
----
-
-### How to Push to GitHub
-1. Create a new public repository named `terratwin` on GitHub.
-2. Place `app.py`, `simulator.py`, `plants_data.py`, `requirements.txt`, and `README.md` inside a `terratwin/` folder.
-3. Run:
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial TerraTwin release: compost simulator and 50-plant natural garden guide"
-   git branch -M main
-   git remote add origin https://github.com/<your-username>/terratwin.git
-   git push -u origin main
