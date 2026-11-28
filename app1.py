@@ -1,737 +1,656 @@
 """
 TerraTwin — Growing a Greener Tomorrow
-Main Streamlit Application with 4 fixed bottom tabs:
-1. Today (Daily checklist, gentle encouragement, calendar history/upcoming)
-2. Compost (Simple material picker, recipe calculator, 21-day calendar, optional charts, troubleshooter)
-3. Plants (50 verified vegetables, fruits & flowers with full lifecycle care)
-4. More (Fix my compost, Gardening guide, How TerraTwin works, Saved plants, Downloads, Settings, About)
+Complete Application:
+1. Checklist: Plant-specific spaced growth steps, daily watering check, what to worry about, problem & solution, add plant
+2. Compost: Typable Available Organic Waste (kg), Recipe Pie Chart, Optional Day 3 & Day 7 thermometer check, Turned vs. Unturned 21-day simulation (no graphs)
+3. Calendar: Per-day, per-plant calendar + Plant Doctor multi-day follow-up plans + "Did it improve?" check-in
+4. Plant Doctor: Akinator-style adaptive quiz (7-10 questions) + optional photo clue + plant-specific report + YouTube tutorial + illustrated guide
+5. Videos: Curated in-app YouTube tutorials
 """
 
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Dict, List
 import matplotlib.pyplot as plt
 import streamlit as st
 
-from compost_engine import (
-    MATERIALS,
-    TROUBLESHOOTER_GUIDE,
-    analyze_mix,
-    simulate_compost_21d,
-    simulation_to_csv,
+from compost_engine import MATERIALS, analyze_mix, simulate_compost_21d
+from plant_doctor_db import (
+    build_question_flow,
+    diagnose_plant,
+    get_current_stage_for_plant,
+    get_plant_growth_stages,
 )
-from plants_db import PLANTS_DB, get_plants_by_category
-from ui_components import (
-    get_logo_svg,
-    inject_terratwin_css,
-    render_bottom_nav,
-    render_brand_header,
-)
+from plants_db import PLANTS_DB
 
 st.set_page_config(
-    page_title="TerraTwin — Growing a Greener Tomorrow",
-    page_icon="🌱",
+    page_title="TerraTwin — Compost & Natural Garden",
+    page_icon="🌿",
     layout="centered",
     initial_sidebar_state="collapsed",
 )
 
-inject_terratwin_css()
+# ==================== GREEN & BROWN CHIC THEME (DARK HIGH-CONTRAST TEXT) ====================
+st.markdown(
+    """
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+
+    :root {
+        --bg-sand: #F3EFE6;
+        --card-linen: #FBF9F5;
+        --brown-bark: #3E2A1E;
+        --brown-earth: #6B4C35;
+        --green-forest: #1F4E37;
+        --green-moss: #3B6E52;
+        --green-tint: #E3ECE5;
+        --brown-tint: #EAE0D5;
+        --border-stone: #C8B9A6;
+    }
+
+    .stApp {
+        background-color: var(--bg-sand) !important;
+        color: var(--brown-bark) !important;
+        font-family: 'Plus Jakarta Sans', sans-serif !important;
+    }
+
+    p, span, label, div, li, caption, .stMarkdown, .stCaption {
+        color: var(--brown-bark) !important;
+    }
+
+    h1, h2, h3 {
+        font-family: 'Cormorant Garamond', Georgia, serif !important;
+        color: var(--green-forest) !important;
+        font-weight: 700 !important;
+    }
+
+    .tt-box {
+        background-color: var(--card-linen);
+        border: 1px solid var(--border-stone);
+        border-radius: 16px;
+        padding: 15px 18px;
+        margin-bottom: 12px;
+        color: var(--brown-bark);
+    }
+
+    .tt-box-green {
+        background-color: var(--green-tint);
+        border: 1px solid #9BB8A6;
+        border-radius: 16px;
+        padding: 15px 18px;
+        margin-bottom: 12px;
+        color: var(--green-forest);
+    }
+
+    .tt-box-brown {
+        background-color: var(--brown-tint);
+        border: 1px solid #BFA992;
+        border-radius: 16px;
+        padding: 15px 18px;
+        margin-bottom: 12px;
+        color: var(--brown-bark);
+    }
+
+    .stButton > button {
+        border-radius: 12px !important;
+        border: 1px solid var(--brown-earth) !important;
+        background-color: var(--card-linen) !important;
+        color: var(--brown-bark) !important;
+        font-weight: 600 !important;
+    }
+
+    .stButton > button[kind="primary"] {
+        background-color: var(--green-forest) !important;
+        color: #FBF9F5 !important;
+        border: 1px solid var(--green-forest) !important;
+    }
+
+    input, textarea, select, [data-baseweb="input"] > div, [data-baseweb="select"] > div {
+        background-color: #FFFFFF !important;
+        color: var(--brown-bark) !important;
+        border-color: var(--border-stone) !important;
+        border-radius: 10px !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+TUTORIAL_VIDEOS = [
+    {
+        "title": "How to Start a Simple Home Compost Pile",
+        "topic": "Composting",
+        "url": "https://www.youtube.com/watch?v=egyNJ7xXE-Q",
+        "note": "Layering wet kitchen scraps with dry browns and keeping steady airflow.",
+    },
+    {
+        "title": "How to Water Plants Properly Without Overwatering",
+        "topic": "Watering & Soil",
+        "url": "https://www.youtube.com/watch?v=16Y7j8Z0l2I",
+        "note": "Checking soil moisture properly for sunny terraces and container plants.",
+    },
+    {
+        "title": "Natural Compost Feeding & Container Gardening Basics",
+        "topic": "Natural Feeding",
+        "url": "https://www.youtube.com/watch?v=d0x0v0v7x2M",
+        "note": "Gentle organic feeding habits for vegetables, fruits, and flowers.",
+    },
+]
 
 
 def _init_state() -> None:
     if "active_tab" not in st.session_state:
         st.session_state.active_tab = "Today"
-    if "selected_materials" not in st.session_state:
-        st.session_state.selected_materials = {
-            "Kitchen scraps": 10.0,
-            "Dry leaves": 8.0,
+    if "waste_kg" not in st.session_state:
+        st.session_state.waste_kg = {
+            "Kitchen scraps": 8.0,
+            "Dry leaves": 6.0,
             "Soiled cardboard": 4.0,
         }
-    if "ambient_temp" not in st.session_state:
-        st.session_state.ambient_temp = 28.0
-    if "pile_start_date" not in st.session_state:
-        st.session_state.pile_start_date = date.today()
-    if "observed_reading" not in st.session_state:
-        st.session_state.observed_reading = None
-    if "saved_plants" not in st.session_state:
-        # Start with 2 friendly starter plants so Today feels alive right away
-        st.session_state.saved_plants = {
-            "tomato": date.today().isoformat(),
-            "marigold": date.today().isoformat(),
-        }
-    if "selected_plant_id" not in st.session_state:
-        st.session_state.selected_plant_id = None
-    if "completed_tasks" not in st.session_state:
-        st.session_state.completed_tasks = set()
-    if "selected_calendar_date" not in st.session_state:
-        st.session_state.selected_calendar_date = date.today()
-    if "more_section" not in st.session_state:
-        st.session_state.more_section = "Menu"
+    if "my_plants" not in st.session_state:
+        st.session_state.my_plants = [
+            {"plant_id": "tomato", "start_date": date.today().isoformat()},
+            {"plant_id": "marigold", "start_date": date.today().isoformat()},
+        ]
+    if "done_tasks" not in st.session_state:
+        st.session_state.done_tasks = {}
+    if "calendar_custom_tasks" not in st.session_state:
+        st.session_state.calendar_custom_tasks = []
+    if "doc_step" not in st.session_state:
+        st.session_state.doc_step = 0
+    if "doc_plant_id" not in st.session_state:
+        st.session_state.doc_plant_id = "tomato"
+    if "doc_answers" not in st.session_state:
+        st.session_state.doc_answers = {}
+    if "doc_report" not in st.session_state:
+        st.session_state.doc_report = None
+    if "recovery_logs" not in st.session_state:
+        st.session_state.recovery_logs = []
 
 
 _init_state()
 
 
-def _get_tasks_for_date(target_date: date, sim, mix) -> List[Dict]:
-    """Generates real, date-linked gardening and composting tasks."""
+def _daily_watering_check(plant: Dict, day_num: int) -> Dict[str, str]:
+    return {
+        "check": f"Touch soil 2–3 cm deep for {plant['name']} (Day {day_num}). {plant['while_growing']['watering']}",
+        "worry_about": (
+            "Even when watered daily, watch out for: (1) hot terrace/west sun drying small pots fast, "
+            "(2) blocked drainage holes causing soggy roots, or (3) wet leaves overnight triggering leaf spots."
+        ),
+        "problem_solution": f"Common issue: {plant['while_growing']['problems']} Solution: {plant['while_growing']['feeding']}",
+    }
+
+
+def _get_tasks_for_day(target_date: date) -> List[Dict]:
     tasks: List[Dict] = []
-    plant_lookup = {p["id"]: p for p in PLANTS_DB}
+    plant_map = {p["id"]: p for p in PLANTS_DB}
 
-    # 1. Compost tasks derived from pile start date + 21-day simulation calendar
-    if mix.total_kg > 0.1:
-        pile_day = (target_date - st.session_state.pile_start_date).days + 1
-        if 1 <= pile_day <= 21:
-            for ev in sim.calendar_events:
-                if ev["day"] == pile_day:
-                    tasks.append(
-                        {
-                            "id": f"compost_{target_date.isoformat()}_{ev['day']}_{ev['title']}",
-                            "icon": "♻️",
-                            "title": f"Compost Day {pile_day}: {ev['title']}",
-                            "detail": ev["detail"],
-                            "category": "Compost",
-                        }
-                    )
-            if pile_day not in [e["day"] for e in sim.calendar_events] and pile_day in (4, 8, 14, 18):
-                tasks.append(
-                    {
-                        "id": f"compost_check_{target_date.isoformat()}",
-                        "icon": "🌡️",
-                        "title": f"Compost Day {pile_day}: Quick sponge & warmth check",
-                        "detail": "Touch the middle—it should feel warm and as damp as a wrung-out sponge.",
-                        "category": "Compost",
-                    }
-                )
-
-    # 2. Plant care tasks derived from each saved plant's planting date
-    for pid, planted_iso in st.session_state.saved_plants.items():
-        plant = plant_lookup.get(pid)
+    for entry in st.session_state.my_plants:
+        plant = plant_map.get(entry["plant_id"])
         if not plant:
             continue
-        planted_date = date.fromisoformat(planted_iso)
-        age_days = (target_date - planted_date).days
-        if age_days < 0:
+        start_dt = date.fromisoformat(entry["start_date"])
+        day_num = (target_date - start_dt).days + 1
+        if day_num < 1:
             continue
 
-        if age_days == 0:
+        stage = get_current_stage_for_plant(plant, day_num)
+        wcheck = _daily_watering_check(plant, day_num)
+        tid = f"task_{plant['id']}_{target_date.isoformat()}_d{day_num}"
+        tasks.append(
+            {
+                "id": tid,
+                "date": target_date.isoformat(),
+                "plant_name": plant["name"],
+                "emoji": plant["emoji"],
+                "day_num": day_num,
+                "stage_label": stage["label"],
+                "stage_focus": stage["focus"],
+                "water_check": wcheck["check"],
+                "worry_about": wcheck["worry_about"],
+                "problem_solution": wcheck["problem_solution"],
+                "feed_step": stage["feed"],
+            }
+        )
+
+    for idx, ct in enumerate(st.session_state.calendar_custom_tasks):
+        if ct["date"] == target_date.isoformat():
             tasks.append(
                 {
-                    "id": f"plant_prep_{pid}_{target_date.isoformat()}",
-                    "icon": plant["emoji"],
-                    "title": f"Prepare soil & plant {plant['name']}",
-                    "detail": plant["before_planting"]["planting"],
-                    "category": "Garden",
+                    "id": f"doc_plan_{idx}_{ct['date']}",
+                    "date": ct["date"],
+                    "plant_name": ct["plant_name"],
+                    "emoji": "🩺",
+                    "day_num": 0,
+                    "stage_label": f"Plant Doctor Care Plan · {ct['step_label']}",
+                    "stage_focus": ct["title"],
+                    "water_check": ct["detail"],
+                    "worry_about": "Record whether the plant improved on your Day +5 check-in.",
+                    "problem_solution": ct["detail"],
+                    "feed_step": "Follow gentle soil check before feeding.",
                 }
             )
-        else:
-            # Gentle watering check every 2 days
-            if age_days % 2 == 1:
-                tasks.append(
-                    {
-                        "id": f"plant_water_{pid}_{target_date.isoformat()}",
-                        "icon": "💧",
-                        "title": f"Check whether {plant['name']} needs water",
-                        "detail": plant["while_growing"]["watering"],
-                        "category": "Garden",
-                    }
-                )
-            # Natural compost feeding every 21 days
-            if age_days % 21 == 0:
-                tasks.append(
-                    {
-                        "id": f"plant_feed_{pid}_{target_date.isoformat()}",
-                        "icon": "🌱",
-                        "title": f"Feed {plant['name']} naturally",
-                        "detail": plant["while_growing"]["feeding"],
-                        "category": "Garden",
-                    }
-                )
-            # Tidy dry leaves every 7 days
-            if age_days % 7 == 0:
-                tasks.append(
-                    {
-                        "id": f"plant_tidy_{pid}_{target_date.isoformat()}",
-                        "icon": "✂️",
-                        "title": f"Remove dry leaves from {plant['name']}",
-                        "detail": "Pinch off yellow lower leaves so air flows freely around stems.",
-                        "category": "Garden",
-                    }
-                )
 
     return tasks
 
 
-# Compute current compost analysis & 21-day simulation once per run
-current_mix = analyze_mix(st.session_state.selected_materials)
-current_sim = simulate_compost_21d(
-    mix=current_mix,
-    ambient_temp_c=st.session_state.ambient_temp,
-    enable_smart_turning=True,
-    observed_reading=st.session_state.observed_reading,
+# ==================== TOP HEADER & NAVIGATION ====================
+st.markdown(
+    """
+    <div class="tt-box-green" style="display:flex; justify-content:space-between; align-items:center;">
+      <div>
+        <div style="font-family:'Cormorant Garamond',serif; font-size:1.55rem; font-weight:700; color:#1F4E37;">
+          🌿 TerraTwin
+        </div>
+        <div style="font-size:0.88rem; color:#1F4E37;">
+          Adaptive Plant Doctor, plant-specific growth checklist, calendar &amp; compost planner
+        </div>
+      </div>
+      <div style="font-size:0.82rem; font-weight:600; color:#3E2A1E;">
+        50 Plants · Zero Cost
+      </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
 )
 
-
-# ==================== TAB 1: TODAY ====================
-def render_today_tab() -> None:
-    hour = datetime.now().hour
-    greeting = "Good morning, gardener" if hour < 12 else ("Good afternoon, gardener" if hour < 17 else "Good evening, gardener")
-    today_dt = date.today()
-    render_brand_header(
-        greeting=greeting,
-        date_label=today_dt.strftime("%A, %d %B %Y"),
-        completed_count=len(st.session_state.completed_tasks),
-    )
-
-    st.markdown("### Your garden today")
-
-    today_tasks = _get_tasks_for_date(today_dt, current_sim, current_mix)
-
-    if not today_tasks:
-        st.markdown(
-            """
-            <div class="tt-card">
-              <div style="font-weight:600; margin-bottom:4px;">All quiet in the garden today 🌿</div>
-              <div class="tt-muted">No urgent watering or compost turns due right now. Enjoy your plants or add new ones in the Plants tab.</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    else:
-        for task in today_tasks:
-            done = task["id"] in st.session_state.completed_tasks
-            col_check, col_body = st.columns([1, 6])
-            with col_check:
-                btn_label = "✅" if done else "⭕"
-                if st.button(btn_label, key=f"chk_{task['id']}", help="Tap to mark complete"):
-                    if done:
-                        st.session_state.completed_tasks.remove(task["id"])
-                    else:
-                        st.session_state.completed_tasks.add(task["id"])
-                    st.rerun()
-            with col_body:
-                style_title = "text-decoration:line-through; color:#5A6B61;" if done else "color:#1B3B2B; font-weight:600;"
-                st.markdown(
-                    f"""
-                    <div class="tt-card" style="margin-bottom:8px; padding:12px 15px;">
-                      <div style="{style_title}">{task['icon']} {task['title']}</div>
-                      <div class="tt-muted" style="margin-top:3px;">{task['detail']}</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-
-    # Next upcoming activity
-    upcoming_found = None
-    for offset in range(1, 8):
-        future_dt = today_dt + timedelta(days=offset)
-        future_tasks = _get_tasks_for_date(future_dt, current_sim, current_mix)
-        if future_tasks:
-            upcoming_found = (future_dt, future_tasks[0])
-            break
-
-    if upcoming_found:
-        f_dt, f_task = upcoming_found
-        day_word = "Tomorrow" if (f_dt - today_dt).days == 1 else f_dt.strftime("%a, %d %b")
-        st.markdown(
-            f"""
-            <div class="tt-card-sage">
-              <span class="tt-pill">Next up · {day_word}</span>
-              <div style="font-weight:600; margin-top:6px;">{f_task['icon']} {f_task['title']}</div>
-              <div class="tt-muted">{f_task['detail']}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    # Small garden progress card
-    done_today = sum(1 for t in today_tasks if t["id"] in st.session_state.completed_tasks)
-    st.markdown(
-        f"""
-        <div class="tt-card" style="display:flex; justify-content:space-between; align-items:center;">
-          <div>
-            <div style="font-weight:600;">Garden snapshot</div>
-            <div class="tt-muted">{len(st.session_state.saved_plants)} plants growing · {done_today}/{len(today_tasks)} tasks done today</div>
-          </div>
-          <div style="font-weight:700; color:#4A7C59; font-size:1.05rem;">
-            {current_mix.total_kg:.0f} kg pile
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    # Calendar preview (previous and upcoming dates)
-    with st.expander("📅 Garden & Compost Calendar (View other days)", expanded=False):
-        picked_date = st.date_input(
-            "Choose a date to check tasks",
-            value=st.session_state.selected_calendar_date,
-            key="cal_date_picker",
-        )
-        st.session_state.selected_calendar_date = picked_date
-        cal_tasks = _get_tasks_for_date(picked_date, current_sim, current_mix)
-        st.caption(f"Schedule for {picked_date.strftime('%A, %d %B %Y')}")
-        if not cal_tasks:
-            st.info("No scheduled tasks on this date.")
-        else:
-            for ct in cal_tasks:
-                st.markdown(f"- **{ct['icon']} {ct['title']}** — {ct['detail']}")
-
-
-# ==================== TAB 2: COMPOST ====================
-def render_compost_tab() -> None:
-    st.markdown("## ♻️ Compost")
-    st.markdown('<div class="tt-muted" style="margin-bottom:12px;">Turn kitchen scraps, soiled cardboard, and dry leaves into rich garden soil.</div>', unsafe_allow_html=True)
-
-    # A. What do you have? (Selectable material cards + clean number inputs, no sliders)
-    st.markdown("### A. What do you have?")
-    mat_names = list(MATERIALS.keys())
-    for row_start in range(0, len(mat_names), 2):
-        cols = st.columns(2)
-        for idx, m_name in enumerate(mat_names[row_start : row_start + 2]):
-            info = MATERIALS[m_name]
-            is_selected = m_name in st.session_state.selected_materials
-            with cols[idx]:
-                label = f"{'✓ ' if is_selected else ''}{info['icon']} {m_name}"
-                if st.button(label, key=f"mat_toggle_{m_name}", use_container_width=True, type="primary" if is_selected else "secondary"):
-                    if is_selected:
-                        del st.session_state.selected_materials[m_name]
-                    else:
-                        st.session_state.selected_materials[m_name] = 4.0
-                    st.rerun()
-
-    if st.session_state.selected_materials:
-        st.markdown("**Enter weights (kg):**")
-        qty_cols = st.columns(2)
-        for idx, (m_name, cur_val) in enumerate(list(st.session_state.selected_materials.items())):
-            with qty_cols[idx % 2]:
-                new_val = st.number_input(
-                    f"{MATERIALS[m_name]['icon']} {m_name} (kg)",
-                    min_value=0.0,
-                    max_value=500.0,
-                    value=float(cur_val),
-                    step=1.0,
-                    key=f"qty_{m_name}",
-                )
-                st.session_state.selected_materials[m_name] = new_val
-                st.caption(f"{MATERIALS[m_name]['type']} · {MATERIALS[m_name]['hint']}")
-
-    # Recompute after input changes
-    mix = analyze_mix(st.session_state.selected_materials)
-    sim = simulate_compost_21d(
-        mix=mix,
-        ambient_temp_c=st.session_state.ambient_temp,
-        enable_smart_turning=True,
-        observed_reading=st.session_state.observed_reading,
-    )
-
-    # B. Make my mix
-    st.markdown("### B. Make my mix")
-    card_cls = "tt-card-sage" if mix.status_tone == "good" else ("tt-card-amber" if mix.status_tone == "alert" else "tt-card")
-    advice_html = "".join(f"<li style='margin-bottom:4px;'>{line}</li>" for line in mix.plain_advice)
-    st.markdown(
-        f"""
-        <div class="{card_cls}">
-          <div style="font-weight:700; font-size:1.05rem; margin-bottom:4px;">{mix.status_label}</div>
-          <div class="tt-muted" style="margin-bottom:8px;">
-            Total batch: <b>{mix.total_kg:.1f} kg</b> · Moisture: <b>{mix.moisture_pct:.0f}%</b> (ideal 48–62%) · Wet & dry balance: <b>{mix.cn_ratio:.0f}:1</b>
-          </div>
-          <ul style="padding-left:18px; margin:0; font-size:0.9rem;">{advice_html}</ul>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    if mix.status_tone != "good" and mix.total_kg > 0.1:
-        if st.button("✨ Apply recommended balanced mix", use_container_width=True):
-            st.session_state.selected_materials = {k: v for k, v in mix.recommended_weights.items() if v > 0}
+nav_cols = st.columns(5)
+tab_defs = [
+    ("Today", "🌱 Checklist"),
+    ("Doctor", "🩺 Plant Doctor"),
+    ("Compost", "♻️ Compost"),
+    ("Calendar", "📅 Calendar"),
+    ("Videos", "▶️ Videos"),
+]
+for col, (key, label) in zip(nav_cols, tab_defs):
+    with col:
+        if st.button(label, key=f"tab_{key}", use_container_width=True, type="primary" if st.session_state.active_tab == key else "secondary"):
+            st.session_state.active_tab = key
             st.rerun()
 
-    # C. My compost pile
-    st.markdown("### C. My compost pile")
-    pile_day = max(1, min(21, (date.today() - st.session_state.pile_start_date).days + 1))
-    day_idx = pile_day - 1
-    cur_temp = float(sim.core_temp_c[day_idx]) if mix.total_kg > 0.1 else st.session_state.ambient_temp
-    stage_name = "Hot composting stage" if cur_temp >= 50.0 else ("Active warming stage" if cur_temp >= 36.0 else "Starting / curing stage")
-    next_turns = [d for d in sim.turning_days if d >= pile_day]
-    next_turn_label = f"Day {next_turns[0]} ({(st.session_state.pile_start_date + timedelta(days=next_turns[0] - 1)).strftime('%d %b')})" if next_turns else "No turn needed soon"
-    moisture_note = "Feels just right (damp sponge)" if 48 <= mix.moisture_pct <= 62 else ("Too wet — add dry leaves" if mix.moisture_pct > 62 else "Too dry — sprinkle water")
-
-    st.markdown(
-        f"""
-        <div class="tt-card">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <span class="tt-pill">{stage_name}</span>
-            <span style="font-weight:700;">Day {pile_day} of 21</span>
-          </div>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:0.9rem;">
-            <div><b>Next turn:</b><br><span class="tt-muted">{next_turn_label}</span></div>
-            <div><b>Warmth status:</b><br><span class="tt-muted">~{cur_temp:.0f} °C estimated center</span></div>
-            <div><b>Moisture check:</b><br><span class="tt-muted">{moisture_note}</span></div>
-            <div><b>Airflow check:</b><br><span class="tt-muted">{"Good air" if sim.low_air_days_count <= 2 else "Turn on time for air"}</span></div>
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    # Optional thermometer calibration
-    with st.expander("🌡️ Have a thermometer? Update with a real reading", expanded=False):
-        c1, c2 = st.columns(2)
-        with c1:
-            obs_d = st.number_input("Pile day checked", min_value=1, max_value=20, value=3, step=1)
-        with c2:
-            obs_t = st.number_input("Center temperature (°C)", min_value=10.0, max_value=75.0, value=52.0, step=0.5)
-        b1, b2 = st.columns(2)
-        with b1:
-            if st.button("Update forecast", use_container_width=True):
-                st.session_state.observed_reading = (int(obs_d), float(obs_t))
-                st.rerun()
-        with b2:
-            if st.button("Reset reading", use_container_width=True):
-                st.session_state.observed_reading = None
-                st.rerun()
-        if st.session_state.observed_reading:
-            st.caption(sim.calibration_note)
-
-    # D. 21-day compost calendar
-    st.markdown("### D. 21-day compost calendar")
-    for ev in sim.calendar_events:
-        ev_date = st.session_state.pile_start_date + timedelta(days=ev["day"] - 1)
-        st.markdown(
-            f"""
-            <div class="tt-card" style="padding:12px 16px; margin-bottom:8px;">
-              <div style="display:flex; justify-content:space-between;">
-                <b>Day {ev['day']} · {ev['title']}</b>
-                <span class="tt-pill">{ev_date.strftime('%d %b')}</span>
-              </div>
-              <div class="tt-muted" style="margin-top:4px;">{ev['detail']}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    # E. Advanced details (hidden unless user expands)
-    with st.expander("📊 Advanced details (Optional charts, comparison & CSV)", expanded=False):
-        st.caption("These charts come from our 21-day heat and oxygen simulation. Real outdoor piles vary with weather and turning.")
-
-        # Chart 1: Temperature
-        fig1, ax1 = plt.subplots(figsize=(6.2, 2.7))
-        ax1.plot(sim.days, sim.core_temp_c, color="#1B3B2B", linewidth=2.2, label="Center temp (°C)")
-        ax1.axhline(55.0, color="#C97A40", linestyle="--", linewidth=1.3, label="55 °C hot composting target")
-        ax1.set_xlabel("Day")
-        ax1.set_ylabel("°C")
-        ax1.set_title("21-Day Pile Center Warmth")
-        ax1.grid(alpha=0.25)
-        ax1.legend(frameon=False, fontsize=8)
-        st.pyplot(fig1)
-        plt.close(fig1)
-
-        # Chart 2: Oxygen
-        fig2, ax2 = plt.subplots(figsize=(6.2, 2.5))
-        ax2.plot(sim.days, sim.min_oxygen_pct, color="#4A7C59", linewidth=2.2, label="Lowest center air (% O₂)")
-        ax2.axhline(10.0, color="#C97A40", linestyle="--", linewidth=1.3, label="10% fresh-air threshold")
-        ax2.set_xlabel("Day")
-        ax2.set_ylabel("Oxygen %")
-        ax2.set_title("21-Day Pile Air Levels")
-        ax2.grid(alpha=0.25)
-        ax2.legend(frameon=False, fontsize=8)
-        st.pyplot(fig2)
-        plt.close(fig2)
-
-        # Before-and-after comparison (Unturned vs Smart Turning)
-        unturned_sim = simulate_compost_21d(mix=mix, ambient_temp_c=st.session_state.ambient_temp, enable_smart_turning=False)
-        st.markdown("**Comparison: Unturned pile vs. TerraTwin turning plan**")
-        comp_c1, comp_c2 = st.columns(2)
-        with comp_c1:
-            st.metric("Low-air days (Unturned)", f"{unturned_sim.low_air_days_count} days")
-        with comp_c2:
-            st.metric("Low-air days (With turns)", f"{sim.low_air_days_count} days")
-
-        st.markdown("**Model boundaries & assumptions:**")
-        for a in sim.assumptions:
-            st.markdown(f"- {a}")
-
-        csv_text = simulation_to_csv(mix, sim)
-        st.download_button(
-            "⬇️ Download 21-day compost plan (CSV)",
-            data=csv_text,
-            file_name="terratwin_compost_plan.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
-
-    # F. Troubleshooter
-    st.markdown("### F. Fix a compost problem")
-    issue = st.selectbox("What is happening with your pile?", list(TROUBLESHOOTER_GUIDE.keys()))
-    guide = TROUBLESHOOTER_GUIDE[issue]
-    fixes_html = "".join(f"<li>{fx}</li>" for fx in guide["fixes"])
-    st.markdown(
-        f"""
-        <div class="tt-card-amber">
-          <div style="font-weight:700;">{guide['icon']} {issue}</div>
-          <div class="tt-muted" style="margin:4px 0 8px 0;"><b>Why:</b> {guide['why']}</div>
-          <ul style="padding-left:18px; margin:0 0 8px 0; font-size:0.9rem;">{fixes_html}</ul>
-          <div class="tt-muted" style="font-size:0.82rem;"><b>When to check further:</b> {guide['when_to_check_more']}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+active = st.session_state.active_tab
 
 
-# ==================== TAB 3: PLANTS ====================
-def render_plants_tab() -> None:
-    st.markdown("## 🌿 50 Plants Library")
+# ==================== 1. DAY-BY-DAY PLANT CHECKLIST (PLANT-SPECIFIC TIMELINES) ====================
+if active == "Today":
+    st.markdown("## Day-by-Day Plant Growth Checklist")
+    st.caption("Each plant uses its own realistic growth timeline—fast leafy greens, fruiting vegetables, flowers, and fruit trees each follow their own schedule.")
 
-    # If a plant profile is currently open, show its complete 4-stage guide
-    if st.session_state.selected_plant_id:
-        plant = next((p for p in PLANTS_DB if p["id"] == st.session_state.selected_plant_id), None)
-        if plant:
-            if st.button("← Back to all plants"):
-                st.session_state.selected_plant_id = None
-                st.rerun()
-
-            is_saved = plant["id"] in st.session_state.saved_plants
-            st.markdown(
-                f"""
-                <div class="tt-card-sage">
-                  <div style="font-size:2.2rem;">{plant['emoji']}</div>
-                  <h3 style="margin:4px 0;">{plant['name']}</h3>
-                  <span class="tt-pill">{plant['category']}</span>
-                  <span class="tt-pill">{plant['days_to_ready']}</span>
-                  <div class="tt-muted" style="margin-top:8px;">{plant['tagline']}</div>
-                  <div class="tt-muted" style="margin-top:6px;"><b>Season & climate:</b> {plant['season']} · {plant['climate']}</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
+    with st.expander("➕ Add a plant to your garden checklist & calendar", expanded=False):
+        plant_choices = {f"{p['emoji']} {p['name']} ({p['category']} · {p['days_to_ready']})": p["id"] for p in PLANTS_DB}
+        chosen_label = st.selectbox("Pick from 50 plants", list(plant_choices.keys()))
+        chosen_start = st.date_input("Start / planting date", value=date.today())
+        if st.button("Add Plant to Garden", type="primary", use_container_width=True):
+            st.session_state.my_plants.append(
+                {"plant_id": plant_choices[chosen_label], "start_date": chosen_start.isoformat()}
             )
+            st.success(f"Added {chosen_label} starting {chosen_start.strftime('%d %b %Y')}!")
+            st.rerun()
 
-            if is_saved:
-                if st.button("✅ Growing in your garden (Tap to remove)", use_container_width=True):
-                    del st.session_state.saved_plants[plant["id"]]
-                    st.rerun()
-            else:
-                if st.button("➕ Add to my garden", type="primary", use_container_width=True):
-                    st.session_state.saved_plants[plant["id"]] = date.today().isoformat()
-                    st.rerun()
-
-            st.markdown(
-                f"""
-                <div class="tt-card">
-                  <div style="font-weight:700; margin-bottom:6px;">1. Before planting</div>
-                  <div class="tt-muted"><b>Soil:</b> {plant['before_planting']['soil']}</div>
-                  <div class="tt-muted" style="margin-top:4px;"><b>Compost:</b> {plant['before_planting']['compost']}</div>
-                  <div class="tt-muted" style="margin-top:4px;"><b>How to plant:</b> {plant['before_planting']['planting']}</div>
-                </div>
-
-                <div class="tt-card">
-                  <div style="font-weight:700; margin-bottom:6px;">2. While growing</div>
-                  <div class="tt-muted"><b>Watering:</b> {plant['while_growing']['watering']}</div>
-                  <div class="tt-muted" style="margin-top:4px;"><b>Natural feeding:</b> {plant['while_growing']['feeding']}</div>
-                  <div class="tt-muted" style="margin-top:4px;"><b>Sunlight:</b> {plant['while_growing']['sunlight']}</div>
-                  <div class="tt-muted" style="margin-top:4px;"><b>Watch out for:</b> {plant['while_growing']['problems']}</div>
-                </div>
-
-                <div class="tt-card">
-                  <div style="font-weight:700; margin-bottom:6px;">3. Harvest or bloom</div>
-                  <div class="tt-muted"><b>Ready signs:</b> {plant['harvest_or_bloom']['signs']}</div>
-                  <div class="tt-muted" style="margin-top:4px;"><b>How to harvest/enjoy:</b> {plant['harvest_or_bloom']['how_to']}</div>
-                  <div class="tt-muted" style="margin-top:4px;"><b>Typical timing:</b> {plant['harvest_or_bloom']['timing']}</div>
-                </div>
-
-                <div class="tt-card">
-                  <div style="font-weight:700; margin-bottom:6px;">4. After growth</div>
-                  <div class="tt-muted"><b>Storage / pruning:</b> {plant['after_growth']['care_storage']}</div>
-                  <div class="tt-muted" style="margin-top:4px;"><b>Soil refresh:</b> {plant['after_growth']['soil_refresh']}</div>
-                  <div class="tt-muted" style="margin-top:4px;"><b>What to grow next:</b> {plant['after_growth']['grow_next']}</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            return
-
-    # Search + Category pills
-    search_q = st.text_input("🔍 Search 50 vegetables, fruits, or flowers", placeholder="Try Tomato, Mango, Marigold, Spinach...")
-    cat_cols = st.columns(4)
-    if "plant_cat" not in st.session_state:
-        st.session_state.plant_cat = "All"
-
-    cat_options = [
-        ("All", "All (50)"),
-        ("Vegetables", "Veggies (18)"),
-        ("Fruits", "Fruits (14)"),
-        ("Flowers", "Flowers (18)"),
-    ]
-    for col, (c_key, c_label) in zip(cat_cols, cat_options):
-        with col:
-            if st.button(c_label, key=f"cat_{c_key}", use_container_width=True, type="primary" if st.session_state.plant_cat == c_key else "secondary"):
-                st.session_state.plant_cat = c_key
-                st.rerun()
-
-    filtered = get_plants_by_category(st.session_state.plant_cat, search_q)
-    st.caption(f"Showing {len(filtered)} plants")
-
-    for row_i in range(0, len(filtered), 2):
-        cols = st.columns(2)
-        for j, p in enumerate(filtered[row_i : row_i + 2]):
-            with cols[j]:
-                saved_badge = " · ✅ Growing" if p["id"] in st.session_state.saved_plants else ""
+    # Show plant-specific full lifecycle roadmap for active plants
+    with st.expander("🗺️ View full spaced growth roadmap for each of your plants", expanded=False):
+        plant_map = {p["id"]: p for p in PLANTS_DB}
+        for entry in st.session_state.my_plants:
+            pl = plant_map.get(entry["plant_id"])
+            if pl:
+                stages_html = "".join(
+                    f"<li><b>{s['label']}:</b> {s['focus']} <i>({s['feed']})</i></li>"
+                    for s in get_plant_growth_stages(pl)
+                )
                 st.markdown(
                     f"""
-                    <div class="tt-card" style="min-height:142px; margin-bottom:6px;">
-                      <div style="font-size:1.6rem;">{p['emoji']}</div>
-                      <div style="font-weight:700; margin-top:4px;">{p['name']}</div>
-                      <div style="font-size:0.75rem; color:#4A7C59; font-weight:600;">{p['category']}{saved_badge}</div>
-                      <div class="tt-muted" style="font-size:0.82rem; margin-top:4px;">{p['tagline']}</div>
+                    <div class="tt-box-brown">
+                      <b>{pl['emoji']} {pl['name']}</b> ({pl['days_to_ready']})
+                      <ul style="margin:6px 0 0 0; padding-left:18px;">{stages_html}</ul>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
-                if st.button(f"Open {p['name']}", key=f"open_{p['id']}", use_container_width=True):
-                    st.session_state.selected_plant_id = p["id"]
-                    st.rerun()
 
+    picked_day = st.date_input("Select day to view checklist", value=date.today(), key="checklist_day")
+    day_tasks = _get_tasks_for_day(picked_day)
 
-# ==================== TAB 4: MORE ====================
-def render_more_tab() -> None:
-    st.markdown("## ✨ More")
-
-    menu_items = [
-        ("Menu", "All Tools"),
-        ("FixCompost", "🛠️ Fix my compost"),
-        ("Guide", "📖 Natural gardening guide"),
-        ("HowItWorks", "🔬 How TerraTwin works & self-test"),
-        ("SavedPlants", "🪴 Saved plants"),
-        ("Downloads", "⬇️ Download my plans"),
-        ("Settings", "⚙️ Settings"),
-        ("About", "🌱 About TerraTwin"),
-    ]
-
-    selected_label = st.selectbox(
-        "Choose a section",
-        [m[1] for m in menu_items],
-        index=[m[0] for m in menu_items].index(st.session_state.more_section),
-    )
-    st.session_state.more_section = next(m[0] for m in menu_items if m[1] == selected_label)
-    sec = st.session_state.more_section
-
-    if sec in ("Menu", "FixCompost"):
-        st.markdown("### 🛠️ Fix my compost")
-        for title, info in TROUBLESHOOTER_GUIDE.items():
+    if not day_tasks:
+        st.markdown('<div class="tt-box">No plant tasks on this date yet. Add a plant above or pick another date.</div>', unsafe_allow_html=True)
+    else:
+        for t in day_tasks:
+            is_done = bool(st.session_state.done_tasks.get(t["id"], False))
             st.markdown(
                 f"""
-                <div class="tt-card">
-                  <b>{info['icon']} {title}</b>
-                  <div class="tt-muted" style="margin-top:4px;">{info['fixes'][0]} {info['fixes'][1]}</div>
+                <div class="tt-box">
+                  <div style="font-weight:700; font-size:1.02rem; color:#1F4E37;">
+                    {t['emoji']} {t['plant_name']} — {t['stage_label']}
+                  </div>
+                  <div style="margin-top:6px;"><b>Growth focus:</b> {t['stage_focus']}</div>
+                  <div style="margin-top:4px;"><b>Daily watering check:</b> {t['water_check']}</div>
+                  <div style="margin-top:4px;"><b>Anything to worry about?</b> {t['worry_about']}</div>
+                  <div style="margin-top:4px;"><b>Natural feeding:</b> {t['feed_step']}</div>
+                  <div style="margin-top:4px;"><b>Problem &amp; solution:</b> {t['problem_solution']}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
+            checked = st.checkbox(
+                f"Completed task for {t['plant_name']} ({t['stage_label']})",
+                value=is_done,
+                key=f"chk_{t['id']}",
+            )
+            st.session_state.done_tasks[t["id"]] = checked
 
-    if sec in ("Menu", "Guide"):
-        st.markdown("### 📖 Simple Natural Gardening Rules")
-        st.markdown(
-            """
-            <div class="tt-card">
-              <ul style="padding-left:18px; margin:0; line-height:1.6;">
-                <li><b>Finger-knuckle water test:</b> Push your finger 2–3 cm into soil. Water only if it feels dry inside.</li>
-                <li><b>Finished compost first:</b> Mature, dark, earthy compost is your safest all-purpose plant food.</li>
-                <li><b>Honest note on home remedies:</b> Crushed eggshells break down very slowly over months, and banana peel water gives only mild potassium—always pair them with real compost.</li>
-                <li><b>Rotate crops after harvest:</b> Follow heavy fruiting plants (like Tomato) with soil builders (like Beans or Peas).</li>
-              </ul>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
 
-    if sec in ("Menu", "HowItWorks"):
-        st.markdown("### 🔬 How TerraTwin Works")
-        st.markdown(
-            """
-            <div class="tt-card">
-              <div class="tt-muted">
-                Behind the simple cards, TerraTwin calculates the wet-and-dry carbon-to-nitrogen ratio and moisture percentage of your materials, then simulates 21 days of vertical heat and oxygen flow across 10 pile layers.
-              </div>
-              <div class="tt-muted" style="margin-top:8px;">
-                <b>Important boundary:</b> Simulated center temperatures are helpful estimates, not proof that every part of an outdoor pile killed all germs or weed seeds. Always check that finished compost looks dark and smells earthy before using on seedlings.
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        if st.button("🧪 Run built-in physics & database verification check"):
-            from test_terratwin import run_all_checks
-            ok, report = run_all_checks()
-            if ok:
-                st.success(report)
-            else:
-                st.error(report)
+# ==================== 2. ADAPTIVE PLANT DOCTOR (AKINATOR FLOW + REPORT) ====================
+elif active == "Doctor":
+    st.markdown("## 🩺 TerraTwin Plant Doctor")
+    st.caption("Answer a few adaptive questions—each answer narrows down what the next question asks, then generates a plant-specific care report.")
 
-    if sec in ("Menu", "SavedPlants"):
-        st.markdown("### 🪴 Saved Plants in Your Garden")
-        plant_lookup = {p["id"]: p for p in PLANTS_DB}
-        if not st.session_state.saved_plants:
-            st.info("No plants added yet. Open the Plants tab to add your first crop!")
+    symptom_selected = st.session_state.doc_answers.get("q_symptom")
+    flow = build_question_flow(symptom_selected)
+    total_q = len(flow)
+    step = min(st.session_state.doc_step, total_q - 1)
+
+    if st.session_state.doc_report is None:
+        pct = int(((step + 1) / total_q) * 100)
+        st.progress(pct / 100.0, text=f"Question {step + 1} of {total_q} ({pct}%)")
+
+        cur_q = flow[step]
+        st.markdown(f"<div class='tt-box-green'><b>{cur_q['text']}</b></div>", unsafe_allow_html=True)
+
+        if cur_q["type"] == "plant_select":
+            quick_picks = ["tomato", "rose", "marigold", "spinach"]
+            plant_map = {p["id"]: p for p in PLANTS_DB}
+            q_cols = st.columns(4)
+            for col, pid in zip(q_cols, quick_picks):
+                pl = plant_map[pid]
+                with col:
+                    if st.button(f"{pl['emoji']} {pl['name']}", key=f"qp_{pid}", use_container_width=True, type="primary" if st.session_state.doc_plant_id == pid else "secondary"):
+                        st.session_state.doc_plant_id = pid
+                        st.rerun()
+
+            all_map = {f"{p['emoji']} {p['name']} ({p['category']})": p["id"] for p in PLANTS_DB}
+            cur_pl = plant_map[st.session_state.doc_plant_id]
+            cur_label = f"{cur_pl['emoji']} {cur_pl['name']} ({cur_pl['category']})"
+            chosen_full = st.selectbox("Or choose from all 50 plants:", list(all_map.keys()), index=list(all_map.keys()).index(cur_label))
+            st.session_state.doc_plant_id = all_map[chosen_full]
         else:
-            for pid, p_date in list(st.session_state.saved_plants.items()):
-                pl = plant_lookup.get(pid)
-                if pl:
-                    c1, c2 = st.columns([4, 1])
-                    with c1:
-                        st.markdown(f"**{pl['emoji']} {pl['name']}** — started `{p_date}`")
-                    with c2:
-                        if st.button("Remove", key=f"rm_more_{pid}"):
-                            del st.session_state.saved_plants[pid]
-                            st.rerun()
+            opt_labels = list(cur_q["options"].keys())
+            existing_val = st.session_state.doc_answers.get(cur_q["id"])
+            default_idx = 0
+            for i, lbl in enumerate(opt_labels):
+                if cur_q["options"][lbl] == existing_val:
+                    default_idx = i
+                    break
+            picked_lbl = st.radio("Choose the closest match:", opt_labels, index=default_idx, key=f"ans_{cur_q['id']}")
+            st.session_state.doc_answers[cur_q["id"]] = cur_q["options"][picked_lbl]
 
-    if sec in ("Menu", "Downloads"):
-        st.markdown("### ⬇️ Download My Plans")
-        csv_data = simulation_to_csv(current_mix, current_sim)
-        st.download_button(
-            "Download 21-Day Compost Plan (CSV)",
-            data=csv_data,
-            file_name="terratwin_compost_plan.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
+        # Optional leaf/plant photo upload as an extra clue (not a confirmed diagnosis)
+        with st.expander("📷 Optional: Attach a plant photo as a visual clue", expanded=False):
+            uploaded_photo = st.file_uploader("Upload a leaf or plant photo (JPG/PNG)", type=["jpg", "jpeg", "png"])
+            if uploaded_photo is not None:
+                st.image(uploaded_photo, caption="Visual reference clue attached (used alongside your answers, not an automated diagnosis).", width=260)
 
-    if sec in ("Menu", "Settings"):
-        st.markdown("### ⚙️ Garden & Pile Settings")
-        st.session_state.ambient_temp = st.number_input(
-            "Local outdoor average temperature (°C)",
-            min_value=5.0,
-            max_value=45.0,
-            value=float(st.session_state.ambient_temp),
-            step=1.0,
-        )
-        st.session_state.pile_start_date = st.date_input(
-            "Compost pile start date",
-            value=st.session_state.pile_start_date,
-        )
-        st.caption("Browser note: Session data stays active while your browser tab is open; download your CSV anytime to keep a permanent copy.")
+        b_prev, b_next = st.columns(2)
+        with b_prev:
+            if step > 0:
+                if st.button("← Back", use_container_width=True):
+                    st.session_state.doc_step = step - 1
+                    st.rerun()
+        with b_next:
+            if step < total_q - 1:
+                if st.button("Next →", type="primary", use_container_width=True):
+                    st.session_state.doc_step = step + 1
+                    st.rerun()
+            else:
+                if st.button("Generate Plant Doctor Report", type="primary", use_container_width=True):
+                    st.session_state.doc_report = diagnose_plant(st.session_state.doc_plant_id, st.session_state.doc_answers)
+                    st.rerun()
 
-    if sec in ("Menu", "About"):
+    else:
+        rep = st.session_state.doc_report
+        pl = rep["plant"]
+
+        if st.button("← Start a New Plant Doctor Check"):
+            st.session_state.doc_report = None
+            st.session_state.doc_step = 0
+            st.session_state.doc_answers = {}
+            st.rerun()
+
         st.markdown(
             f"""
-            <div class="tt-card" style="text-align:center;">
-              {get_logo_svg(52)}
-              <h3 style="margin:8px 0 2px 0;">TerraTwin</h3>
-              <div style="color:#4A7C59; font-weight:600; margin-bottom:8px;">Growing a Greener Tomorrow</div>
-              <div class="tt-muted">
-                A zero-cost, science-guided composting and 50-plant natural gardening companion built with open-source Python and Streamlit.
+            <div class="tt-box-green">
+              <div style="font-size:1.3rem; font-weight:700; color:#1F4E37;">
+                {pl['emoji']} {pl['name']} — Plant Doctor Report
               </div>
+              <div style="font-weight:700; margin-top:4px;">Most likely match: {rep['headline']}</div>
+              <div style="margin-top:6px;">{rep['summary']}</div>
+              <div style="margin-top:6px;"><b>For {pl['name']} specifically:</b> {rep['plant_specific_note']}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        causes_html = "".join(f"<li>{c}</li>" for c in rep["possible_causes"])
+        check_html = "".join(f"<li>{c}</li>" for c in rep["check_first"])
+        today_html = "".join(f"<li>{c}</li>" for c in rep["do_today"])
+        plan_html = "".join(
+            f"<li><b>{'Today' if item['offset'] == 0 else f'After {item[\"offset\"]} days'}:</b> {item['title']} — {item['detail']}</li>"
+            for item in rep["care_plan"]
+        )
+        guide_html = "".join(f"<li>{g}</li>" for g in rep["guide_steps"])
+
+        st.markdown(
+            f"""
+            <div class="tt-box">
+              <b>1. What might be happening?</b>
+              <ul style="margin:4px 0 10px 0; padding-left:18px;">{causes_html}</ul>
+
+              <b>2. What to check first</b>
+              <ul style="margin:4px 0 10px 0; padding-left:18px;">{check_html}</ul>
+
+              <b>3. What to do today</b>
+              <ul style="margin:4px 0 10px 0; padding-left:18px;">{today_html}</ul>
+
+              <b>4. Your follow-up care plan</b>
+              <ul style="margin:4px 0 0 0; padding-left:18px;">{plan_html}</ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        start_plan_dt = st.date_input("Start date for this 5-day care plan:", value=date.today(), key="doc_plan_start")
+        if st.button("📅 Add All Care Plan Steps (Today, +2d, +5d) to Calendar", type="primary", use_container_width=True):
+            for item in rep["care_plan"]:
+                task_dt = start_plan_dt + timedelta(days=item["offset"])
+                st.session_state.calendar_custom_tasks.append(
+                    {
+                        "date": task_dt.isoformat(),
+                        "plant_name": f"{pl['emoji']} {pl['name']}",
+                        "step_label": "Today" if item["offset"] == 0 else f"Day +{item['offset']}",
+                        "title": item["title"],
+                        "detail": item["detail"],
+                    }
+                )
+            st.success(f"Added 3 follow-up care steps for {pl['name']} to your calendar!")
+
+        st.markdown(
+            f"""
+            <div class="tt-box-brown">
+              <b>5. Learn how to fix it — Illustrated Step Guide</b>
+              <ul style="margin:6px 0 0 0; padding-left:18px;">{guide_html}</ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.markdown(f"**Matched Video Tutorial:** {rep['video_title']}")
+        st.video(rep["video_url"])
+
+        # Return later to record whether the plant improved
+        st.markdown("### 🔄 Follow-Up Check-In: Did your plant improve?")
+        status_pick = st.radio(
+            "Record progress for your garden log:",
+            ["Much better — new growth looks healthy", "Slightly better — continuing care plan", "No change yet — need to re-check soil/light"],
+            key="improve_radio",
+        )
+        if st.button("Save Progress Check-In", use_container_width=True):
+            st.session_state.recovery_logs.append(
+                {
+                    "date": date.today().isoformat(),
+                    "plant": f"{pl['emoji']} {pl['name']}",
+                    "issue": rep["headline"],
+                    "outcome": status_pick,
+                }
+            )
+            st.success("Saved plant recovery update!")
+
+        if st.session_state.recovery_logs:
+            for log in reversed(st.session_state.recovery_logs[-5:]):
+                st.caption(f"• {log['date']} — {log['plant']} ({log['issue']}): {log['outcome']}")
+
+
+# ==================== 3. COMPOST, TYPABLE WASTE, PIE CHART & TURNED VS UNTURNED ====================
+elif active == "Compost":
+    st.markdown("## Compost Mix & 21-Day Pile")
+
+    st.markdown("### Available Organic Waste (kg)")
+    st.caption("Type numbers directly into any box below.")
+
+    mat_list = list(MATERIALS.keys())
+    cols = st.columns(2)
+    for idx, m_name in enumerate(mat_list):
+        cur_val = float(st.session_state.waste_kg.get(m_name, 0.0))
+        with cols[idx % 2]:
+            val = st.number_input(
+                f"{MATERIALS[m_name]['icon']} {m_name} (kg)",
+                min_value=0.0,
+                max_value=500.0,
+                value=cur_val,
+                step=0.5,
+                key=f"type_kg_{m_name}",
+            )
+            if val > 0:
+                st.session_state.waste_kg[m_name] = val
+            elif m_name in st.session_state.waste_kg:
+                del st.session_state.waste_kg[m_name]
+
+    mix = analyze_mix(st.session_state.waste_kg)
+    advice_bullets = "".join(f"<li>{a}</li>" for a in mix.plain_advice)
+    st.markdown(
+        f"""
+        <div class="tt-box-green">
+          <b>Mix status: {mix.status_label}</b><br>
+          Total weight: <b>{mix.total_kg:.1f} kg</b> · Moisture: <b>{mix.moisture_pct:.0f}%</b> · Wet/Dry ratio: <b>{mix.cn_ratio:.0f}:1</b>
+          <ul style="margin:6px 0 0 0; padding-left:18px;">{advice_bullets}</ul>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("### Mixing Recipe Pie Chart")
+    pie_items = {k: v for k, v in mix.recommended_weights.items() if v > 0}
+    if pie_items:
+        fig, ax = plt.subplots(figsize=(5.5, 3.6))
+        fig.patch.set_facecolor("#FBF9F5")
+        ax.set_facecolor("#FBF9F5")
+        palette = ["#1F4E37", "#3E2A1E", "#6B4C35", "#5C836B", "#9A7B5B", "#2D6A4F", "#8C6D46", "#A3B8A8"]
+        ax.pie(
+            list(pie_items.values()),
+            labels=[f"{k} ({v:.1f} kg)" for k, v in pie_items.items()],
+            autopct="%1.0f%%",
+            startangle=140,
+            colors=palette[: len(pie_items)],
+            textprops={"color": "#3E2A1E", "fontsize": 9},
+        )
+        ax.set_title("Recommended Mix by Weight", color="#1F4E37", fontsize=11, fontweight="bold")
+        st.pyplot(fig)
+        plt.close(fig)
+
+    st.markdown("### Optional Thermometer Calibration (Easy Check)")
+    st.caption("Optional: If you have a compost thermometer, type Day 3 and Day 7 center readings in °C.")
+    c3, c7 = st.columns(2)
+    with c3:
+        d3_input = st.number_input("Enter Day 3 core reading (°C)", min_value=0.0, max_value=80.0, value=0.0, step=1.0, key="d3_in")
+    with c7:
+        d7_input = st.number_input("Enter Day 7 core reading (°C)", min_value=0.0, max_value=80.0, value=0.0, step=1.0, key="d7_in")
+
+    obs_reading = (7, float(d7_input)) if d7_input > 0 else ((3, float(d3_input)) if d3_input > 0 else None)
+
+    st.markdown("### 21-Day Pile Simulation: Turned vs. Unturned")
+    sim_turned = simulate_compost_21d(mix=mix, ambient_temp_c=28.0, enable_smart_turning=True, observed_reading=obs_reading)
+    sim_unturned = simulate_compost_21d(mix=mix, ambient_temp_c=28.0, enable_smart_turning=False, observed_reading=obs_reading)
+
+    col_t, col_u = st.columns(2)
+    with col_t:
+        st.markdown(
+            f"""
+            <div class="tt-box-green">
+              <b>Turned Pile (With Air Breaks)</b><br>
+              • Peak center warmth: <b>{sim_turned.core_temp_c.max():.0f} °C</b><br>
+              • Warm days (55 °C+): <b>{sim_turned.hot_days_count} days</b><br>
+              • Low-air days: <b>{sim_turned.low_air_days_count} days</b><br>
+              • Suggested turn days: <b>{sim_turned.turning_days if sim_turned.turning_days else "None needed"}</b>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with col_u:
+        st.markdown(
+            f"""
+            <div class="tt-box-brown">
+              <b>Unturned Pile (No Mixing)</b><br>
+              • Peak center warmth: <b>{sim_unturned.core_temp_c.max():.0f} °C</b><br>
+              • Warm days (55 °C+): <b>{sim_unturned.hot_days_count} days</b><br>
+              • Low-air days: <b>{sim_unturned.low_air_days_count} days</b><br>
+              • Risk: <b>Higher chance of trapped air &amp; smell</b>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
 
-# Render active tab + persistent bottom navigation bar
-if st.session_state.active_tab == "Today":
-    render_today_tab()
-elif st.session_state.active_tab == "Compost":
-    render_compost_tab()
-elif st.session_state.active_tab == "Plants":
-    render_plants_tab()
-else:
-    render_more_tab()
+# ==================== 4. CALENDAR FOR EACH DAY & EACH PLANT ====================
+elif active == "Calendar":
+    st.markdown("## Plant & Care Calendar")
 
-render_bottom_nav(st.session_state.active_tab)
+    filter_plant = st.selectbox(
+        "Filter by plant (or All Plants)",
+        ["All Plants"] + [f"{p['emoji']} {p['name']}" for p in PLANTS_DB],
+    )
+    cal_start = st.date_input("Start date of 14-day calendar view", value=date.today())
+
+    for offset in range(14):
+        d = cal_start + timedelta(days=offset)
+        tasks_on_d = _get_tasks_for_day(d)
+        if filter_plant != "All Plants":
+            tasks_on_d = [t for t in tasks_on_d if f"{t['emoji']} {t['plant_name']}" == filter_plant or t["plant_name"] == filter_plant]
+
+        lines_html = "".join(
+            f"<li><b>{t['emoji']} {t['plant_name']}</b> ({t['stage_label']}): {t['stage_focus']}</li>"
+            for t in tasks_on_d
+        ) if tasks_on_d else "<li>Rest / no scheduled care item</li>"
+
+        st.markdown(
+            f"""
+            <div class="tt-box">
+              <div style="font-weight:700; color:#1F4E37;">{d.strftime('%a, %d %b %Y')}</div>
+              <ul style="margin:6px 0 0 0; padding-left:18px;">{lines_html}</ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
+# ==================== 5. IN-APP YOUTUBE VIDEO TUTORIALS ====================
+elif active == "Videos":
+    st.markdown("## Video Tutorials in TerraTwin")
+    st.caption("Watch helpful gardening and composting tutorials right inside the app.")
+
+    for vid in TUTORIAL_VIDEOS:
+        st.markdown(
+            f"""
+            <div class="tt-box">
+              <div style="font-weight:700; color:#1F4E37;">{vid['title']}</div>
+              <div style="font-size:0.85rem; margin-bottom:8px;">Topic: {vid['topic']} — {vid['note']}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.video(vid["url"])
