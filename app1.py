@@ -1,14 +1,18 @@
 """
 TerraTwin — Growing a Greener Tomorrow
-Four main sections:
-1. Today — Daily conditional plant-care checklist (by plant & date) + My Garden Calendar
-2. Compost — Typable materials, recipe pie chart, optional Day 3/Day 7 temperature check, Turned vs. Unturned 21-day timeline
-3. My Plants — Add/remove plants, plant-specific growth stages & maturity estimates, custom notes/reminders
-4. Plant Doctor — Adaptive quiz (7-12 questions), ranked causes with uncertainty, when to ask an expert, calendar steps & video guide
+Streamlit application with:
+- Chic sage / olive / forest / warm-brown / cream palette & high-contrast dark text
+- Local SQLite persistence for saved plants, completed tasks, and custom reminders
+- Today: Soil-moisture & plant-specific growth checklist + interactive garden calendar
+- Compost: Typable materials (kg), recipe pie chart, optional Day 3/Day 7 temperature check, Turned vs. Unturned 21-day comparison
+- My Plants: Add/remove plants, plant-specific growth stages, maturity estimates & custom notes
+- Plant Doctor: Adaptive Akinator-style quiz, ranked causes with uncertainty, expert escalation note, calendar follow-up & video guide
 """
 
 import calendar
 from datetime import date, timedelta
+import json
+import sqlite3
 from typing import Dict, List, Optional
 import matplotlib.pyplot as plt
 import streamlit as st
@@ -43,18 +47,19 @@ st.markdown(
         --cream: #F8F7F0;
         --card: #FFFFFF;
         --ink: #292D27;
-        --line: #D8D4C5;
-        --sage-tint: #EBF0E4;
-        --brown-tint: #F1EAE2;
+        --line: #D5D0C0;
+        --sage-tint: #ECF1E6;
+        --brown-tint: #F2EAE1;
     }
 
     .stApp {
         background-color: var(--cream) !important;
         color: var(--ink) !important;
-        font-family: 'Plus Jakarta Sans', -apple-system, sans-serif !important;
+        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
     }
 
-    p, span, label, div, li, caption, .stMarkdown, .stCaption, [data-testid="stMetricValue"], [data-testid="stMetricLabel"] {
+    p, span, label, div, li, caption, .stMarkdown, .stCaption,
+    [data-testid="stMetricValue"], [data-testid="stMetricLabel"] {
         color: var(--ink) !important;
     }
 
@@ -62,6 +67,7 @@ st.markdown(
         font-family: 'Fraunces', Georgia, serif !important;
         color: var(--forest) !important;
         font-weight: 700 !important;
+        letter-spacing: -0.01em;
     }
 
     .tt-card {
@@ -70,6 +76,7 @@ st.markdown(
         border-radius: 16px;
         padding: 15px 18px;
         margin-bottom: 12px;
+        box-shadow: 0 2px 8px rgba(41, 45, 39, 0.04);
     }
 
     .tt-card-sage {
@@ -82,7 +89,7 @@ st.markdown(
 
     .tt-card-brown {
         background-color: var(--brown-tint);
-        border: 1px solid #CBB6A3;
+        border: 1px solid #C8B29C;
         border-radius: 16px;
         padding: 15px 18px;
         margin-bottom: 12px;
@@ -118,8 +125,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Material labels matching requested everyday names
-MATERIAL_DISPLAY_NAMES: Dict[str, str] = {
+MATERIAL_LABELS: Dict[str, str] = {
     "Kitchen scraps": "Kitchen scraps",
     "Dry leaves": "Dry leaves",
     "Soiled cardboard": "Cardboard",
@@ -130,37 +136,144 @@ MATERIAL_DISPLAY_NAMES: Dict[str, str] = {
     "Soil": "Soil",
 }
 
+DB_FILE = "terratwin.db"
 
-def _init_state() -> None:
+
+# ==================== LOCAL SQLITE STORAGE HELPERS ====================
+def _init_db() -> None:
+    try:
+        with sqlite3.connect(DB_FILE) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS garden_plants (
+                    plant_id TEXT PRIMARY KEY,
+                    planted_on TEXT NOT NULL,
+                    note TEXT DEFAULT ''
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS completed_tasks (
+                    task_key TEXT PRIMARY KEY,
+                    done INTEGER NOT NULL DEFAULT 1
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    rem_date TEXT NOT NULL,
+                    plant_label TEXT NOT NULL,
+                    plant_id TEXT DEFAULT 'custom',
+                    title TEXT NOT NULL,
+                    detail TEXT DEFAULT '',
+                    tag TEXT DEFAULT 'Reminder'
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS doctor_outcomes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    log_date TEXT NOT NULL,
+                    plant_label TEXT NOT NULL,
+                    outcome TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS compost_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    weights_json TEXT NOT NULL,
+                    day3_temp REAL DEFAULT 0.0,
+                    day7_temp REAL DEFAULT 0.0
+                )
+                """
+            )
+    except sqlite3.Error:
+        pass
+
+
+def _load_initial_state() -> None:
+    _init_db()
+
     if "main_section" not in st.session_state:
         st.session_state.main_section = "Today"
-    if "waste_weights" not in st.session_state:
-        st.session_state.waste_weights = {
-            "Kitchen scraps": 2.0,
-            "Dry leaves": 3.0,
-        }
-    if "analysed_weights" not in st.session_state:
-        st.session_state.analysed_weights = dict(st.session_state.waste_weights)
-    if "day3_temp" not in st.session_state:
-        st.session_state.day3_temp = 0.0
-    if "day7_temp" not in st.session_state:
-        st.session_state.day7_temp = 0.0
-    if "garden_plants" not in st.session_state:
-        st.session_state.garden_plants = [
-            {"plant_id": "tomato", "planted_on": date.today().isoformat(), "note": "Terrace grow bag"},
-            {"plant_id": "marigold", "planted_on": date.today().isoformat(), "note": "Near border"},
-        ]
-    # Keyed by f"{date_iso}|{plant_id}|{task_slug}" -> bool
-    if "task_completions" not in st.session_state:
-        st.session_state.task_completions = {}
-    # Custom reminders/notes keyed by date_iso -> list of dicts
-    if "custom_reminders" not in st.session_state:
-        st.session_state.custom_reminders = []
     if "selected_day" not in st.session_state:
         st.session_state.selected_day = date.today()
     if "cal_plant_filter" not in st.session_state:
         st.session_state.cal_plant_filter = "All plants"
-    # Plant Doctor adaptive state
+
+    if "garden_plants" not in st.session_state:
+        loaded_plants = []
+        try:
+            with sqlite3.connect(DB_FILE) as conn:
+                rows = conn.execute("SELECT plant_id, planted_on, note FROM garden_plants").fetchall()
+                loaded_plants = [{"plant_id": r[0], "planted_on": r[1], "note": r[2]} for r in rows]
+        except sqlite3.Error:
+            loaded_plants = []
+
+        if not loaded_plants:
+            loaded_plants = [
+                {"plant_id": "tomato", "planted_on": date.today().isoformat(), "note": "Terrace grow bag"},
+                {"plant_id": "marigold", "planted_on": date.today().isoformat(), "note": "Sunny spot"},
+            ]
+            _save_garden_plants(loaded_plants)
+        st.session_state.garden_plants = loaded_plants
+
+    if "task_completions" not in st.session_state:
+        done_map: Dict[str, bool] = {}
+        try:
+            with sqlite3.connect(DB_FILE) as conn:
+                for k, v in conn.execute("SELECT task_key, done FROM completed_tasks").fetchall():
+                    done_map[k] = bool(v)
+        except sqlite3.Error:
+            pass
+        st.session_state.task_completions = done_map
+
+    if "custom_reminders" not in st.session_state:
+        rems: List[Dict] = []
+        try:
+            with sqlite3.connect(DB_FILE) as conn:
+                for _, d_str, p_lbl, p_id, title, detail, tag in conn.execute(
+                    "SELECT id, rem_date, plant_label, plant_id, title, detail, tag FROM reminders ORDER BY id ASC"
+                ).fetchall():
+                    rems.append(
+                        {
+                            "date": d_str,
+                            "plant_label": p_lbl,
+                            "plant_id": p_id,
+                            "title": title,
+                            "detail": detail,
+                            "tag": tag,
+                        }
+                    )
+        except sqlite3.Error:
+            pass
+        st.session_state.custom_reminders = rems
+
+    if "waste_weights" not in st.session_state:
+        w_init = {"Kitchen scraps": 2.0, "Dry leaves": 3.0}
+        d3_init, d7_init = 0.0, 0.0
+        try:
+            with sqlite3.connect(DB_FILE) as conn:
+                row = conn.execute("SELECT weights_json, day3_temp, day7_temp FROM compost_state WHERE id = 1").fetchone()
+                if row:
+                    parsed = json.loads(row[0])
+                    if isinstance(parsed, dict) and parsed:
+                        w_init = {str(k): float(v) for k, v in parsed.items() if float(v) > 0}
+                    d3_init = float(row[1] or 0.0)
+                    d7_init = float(row[2] or 0.0)
+        except (sqlite3.Error, ValueError, TypeError):
+            pass
+        st.session_state.waste_weights = w_init
+        st.session_state.analysed_weights = dict(w_init)
+        st.session_state.day3_temp = d3_init
+        st.session_state.day7_temp = d7_init
+
     if "pd_step" not in st.session_state:
         st.session_state.pd_step = 0
     if "pd_plant_id" not in st.session_state:
@@ -169,15 +282,92 @@ def _init_state() -> None:
         st.session_state.pd_answers = {}
     if "pd_report" not in st.session_state:
         st.session_state.pd_report = None
+
     if "pd_outcomes" not in st.session_state:
-        st.session_state.pd_outcomes = []
+        outs: List[Dict] = []
+        try:
+            with sqlite3.connect(DB_FILE) as conn:
+                for d_str, p_lbl, out_txt in conn.execute(
+                    "SELECT log_date, plant_label, outcome FROM doctor_outcomes ORDER BY id DESC LIMIT 10"
+                ).fetchall():
+                    outs.append({"date": d_str, "plant": p_lbl, "status": out_txt})
+        except sqlite3.Error:
+            pass
+        st.session_state.pd_outcomes = outs
 
 
-_init_state()
+def _save_garden_plants(plants_list: List[Dict]) -> None:
+    try:
+        with sqlite3.connect(DB_FILE) as conn:
+            conn.execute("DELETE FROM garden_plants")
+            for item in plants_list:
+                conn.execute(
+                    "INSERT OR REPLACE INTO garden_plants (plant_id, planted_on, note) VALUES (?, ?, ?)",
+                    (item["plant_id"], item["planted_on"], item.get("note", "")),
+                )
+    except sqlite3.Error:
+        pass
 
 
+def _save_task_completion(task_key: str, done: bool) -> None:
+    try:
+        with sqlite3.connect(DB_FILE) as conn:
+            conn.execute(
+                "INSERT INTO completed_tasks (task_key, done) VALUES (?, ?) ON CONFLICT(task_key) DO UPDATE SET done=excluded.done",
+                (task_key, int(done)),
+            )
+    except sqlite3.Error:
+        pass
+
+
+def _add_reminder_db(rem: Dict) -> None:
+    st.session_state.custom_reminders.append(rem)
+    try:
+        with sqlite3.connect(DB_FILE) as conn:
+            conn.execute(
+                "INSERT INTO reminders (rem_date, plant_label, plant_id, title, detail, tag) VALUES (?, ?, ?, ?, ?, ?)",
+                (rem["date"], rem["plant_label"], rem.get("plant_id", "custom"), rem["title"], rem.get("detail", ""), rem.get("tag", "Reminder")),
+            )
+    except sqlite3.Error:
+        pass
+
+
+def _save_compost_db(weights: Dict[str, float], d3: float, d7: float) -> None:
+    try:
+        with sqlite3.connect(DB_FILE) as conn:
+            conn.execute(
+                """
+                INSERT INTO compost_state (id, weights_json, day3_temp, day7_temp)
+                VALUES (1, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    weights_json=excluded.weights_json,
+                    day3_temp=excluded.day3_temp,
+                    day7_temp=excluded.day7_temp
+                """,
+                (json.dumps(weights), float(d3), float(d7)),
+            )
+    except sqlite3.Error:
+        pass
+
+
+def _save_outcome_db(plant_label: str, status_text: str) -> None:
+    entry = {"date": date.today().isoformat(), "plant": plant_label, "status": status_text}
+    st.session_state.pd_outcomes.insert(0, entry)
+    try:
+        with sqlite3.connect(DB_FILE) as conn:
+            conn.execute(
+                "INSERT INTO doctor_outcomes (log_date, plant_label, outcome) VALUES (?, ?, ?)",
+                (entry["date"], entry["plant"], entry["status"]),
+            )
+    except sqlite3.Error:
+        pass
+
+
+_load_initial_state()
+
+
+# ==================== TASK & CALENDAR GENERATION ====================
 def _tasks_for_plant_on_date(plant: Dict, planted_on: date, target_day: date) -> List[Dict]:
-    """Generates conditional, plant-specific tasks for a single plant on a given date."""
     age_days = (target_day - planted_on).days + 1
     if age_days < 1:
         return []
@@ -187,23 +377,21 @@ def _tasks_for_plant_on_date(plant: Dict, planted_on: date, target_day: date) ->
     pname = plant["name"]
     d_str = target_day.isoformat()
 
-    items = [
+    tasks = [
         {
-            "slug": "moisture",
             "key": f"{d_str}|{pid}|moisture",
             "plant_id": pid,
             "plant_name": pname,
             "emoji": plant["emoji"],
             "day_num": age_days,
             "stage": stage["label"],
-            "title": f"{pname} — Check if topsoil needs water (do not water blindly)",
+            "title": f"{pname} — Check if topsoil needs water (avoid automatic daily watering)",
             "detail": (
-                f"Feel 2–3 cm into the soil. {plant['while_growing']['watering']} "
-                "Dryness can come from afternoon sun, wind, pot size, or root stress."
+                f"Feel 2–3 cm into the soil first. {plant['while_growing']['watering']} "
+                "Dryness can come from strong afternoon sun, wind, a small pot, soil water retention, or root stress."
             ),
         },
         {
-            "slug": "inspect",
             "key": f"{d_str}|{pid}|inspect",
             "plant_id": pid,
             "plant_name": pname,
@@ -211,59 +399,59 @@ def _tasks_for_plant_on_date(plant: Dict, planted_on: date, target_day: date) ->
             "day_num": age_days,
             "stage": stage["label"],
             "title": f"{pname} — Inspect leaves, stems & sun/wind exposure",
-            "detail": f"Check for spots, pests, or heat stress ({plant['sunlight']}). Watch for: {plant['while_growing']['problems']}",
+            "detail": (
+                f"Sunlight need: {plant['sunlight']}. Watch for spots, pests, or heat stress. "
+                f"Common watch-out: {plant['while_growing']['problems']}"
+            ),
         },
         {
-            "slug": "stage_care",
-            "key": f"{d_str}|{pid}|stage_care",
+            "key": f"{d_str}|{pid}|stage",
             "plant_id": pid,
             "plant_name": pname,
             "emoji": plant["emoji"],
             "day_num": age_days,
             "stage": stage["label"],
             "title": f"{pname} — {stage['label']}: {stage['short_goal']}",
-            "detail": f"Care focus: {stage['focus']} Feeding note: {stage['feeding']}",
+            "detail": f"Stage care: {stage['focus']} Feeding note: {stage['feeding']}",
         },
     ]
 
     if age_days % 7 == 0:
-        items.append(
+        tasks.append(
             {
-                "slug": "weekly_check",
-                "key": f"{d_str}|{pid}|weekly_check",
+                "key": f"{d_str}|{pid}|weekly",
                 "plant_id": pid,
                 "plant_name": pname,
                 "emoji": plant["emoji"],
                 "day_num": age_days,
                 "stage": stage["label"],
                 "title": f"{pname} — Weekly growth & support check",
-                "detail": f"Check stem support/staking and prune dead or spent growth ({plant['after_growth']['care_storage']}).",
+                "detail": f"Check support/staking and tidy spent or damaged parts ({plant['after_growth']['care_storage']}).",
             }
         )
 
-    return items
+    return tasks
 
 
 def _all_tasks_on_date(target_day: date, plant_filter: str = "All plants") -> List[Dict]:
     plant_map = {p["id"]: p for p in PLANTS_DB}
-    all_items: List[Dict] = []
+    items: List[Dict] = []
 
     for entry in st.session_state.garden_plants:
         pl = plant_map.get(entry["plant_id"])
         if not pl:
             continue
-        if plant_filter != "All plants" and f"{pl['emoji']} {pl['name']}" != plant_filter:
+        label_str = f"{pl['emoji']} {pl['name']}"
+        if plant_filter != "All plants" and label_str != plant_filter:
             continue
-        p_date = date.fromisoformat(entry["planted_on"])
-        all_items.extend(_tasks_for_plant_on_date(pl, p_date, target_day))
+        items.extend(_tasks_for_plant_on_date(pl, date.fromisoformat(entry["planted_on"]), target_day))
 
     for idx, rem in enumerate(st.session_state.custom_reminders):
         if rem["date"] == target_day.isoformat():
             if plant_filter != "All plants" and rem["plant_label"] != plant_filter:
                 continue
-            all_items.append(
+            items.append(
                 {
-                    "slug": f"rem_{idx}",
                     "key": f"{target_day.isoformat()}|rem|{idx}",
                     "plant_id": rem.get("plant_id", "custom"),
                     "plant_name": rem["plant_label"],
@@ -271,36 +459,39 @@ def _all_tasks_on_date(target_day: date, plant_filter: str = "All plants") -> Li
                     "day_num": 0,
                     "stage": rem.get("tag", "Reminder"),
                     "title": f"{rem['plant_label']} — {rem['title']}",
-                    "detail": rem["detail"],
+                    "detail": rem.get("detail", ""),
                 }
             )
 
-    return all_items
+    return items
 
 
-def _render_month_calendar(focus_day: date) -> None:
-    """Renders a clean month grid with task indicators and clickable day selection."""
+def _render_calendar_grid(focus_day: date) -> None:
     year, month = focus_day.year, focus_day.month
     st.markdown(f"### {calendar.month_name[month]} {year}")
-    day_headers = ["M", "T", "W", "T", "F", "S", "S"]
-    h_cols = st.columns(7)
-    for col, h in zip(h_cols, day_headers):
+    cols_h = st.columns(7)
+    for col, day_h in zip(cols_h, ["M", "T", "W", "T", "F", "S", "S"]):
         with col:
-            st.markdown(f"<div style='text-align:center; font-weight:700; color:#76543B;'>{h}</div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='text-align:center; font-weight:700; color:#76543B;'>{day_h}</div>", unsafe_allow_html=True)
 
     cal = calendar.Calendar(firstweekday=0)
     for week in cal.monthdayscalendar(year, month):
-        w_cols = st.columns(7)
-        for idx, day_num in enumerate(week):
-            with w_cols[idx]:
-                if day_num == 0:
+        row_cols = st.columns(7)
+        for i, d_num in enumerate(week):
+            with row_cols[i]:
+                if d_num == 0:
                     st.write("")
                 else:
-                    d_obj = date(year, month, day_num)
-                    has_tasks = len(_all_tasks_on_date(d_obj, st.session_state.cal_plant_filter)) > 0
-                    dot = " ●" if has_tasks else ""
-                    is_sel = d_obj == st.session_state.selected_day
-                    if st.button(f"{day_num}{dot}", key=f"cal_d_{d_obj.isoformat()}", use_container_width=True, type="primary" if is_sel else "secondary"):
+                    d_obj = date(year, month, d_num)
+                    has_ev = len(_all_tasks_on_date(d_obj, st.session_state.cal_plant_filter)) > 0
+                    marker = " ●" if has_ev else ""
+                    is_selected = d_obj == st.session_state.selected_day
+                    if st.button(
+                        f"{d_num}{marker}",
+                        key=f"cal_btn_{d_obj.isoformat()}",
+                        use_container_width=True,
+                        type="primary" if is_selected else "secondary",
+                    ):
                         st.session_state.selected_day = d_obj
                         st.rerun()
 
@@ -310,7 +501,7 @@ st.markdown(
     """
     <div class="tt-card-sage" style="display:flex; justify-content:space-between; align-items:center;">
       <div>
-        <div style="font-family:'Fraunces',serif; font-size:1.55rem; font-weight:700; color:#344E41;">
+        <div style="font-family:'Fraunces',serif; font-size:1.6rem; font-weight:700; color:#344E41;">
           TerraTwin
         </div>
         <div style="font-size:0.9rem; color:#292D27;">
@@ -325,16 +516,23 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-sec_cols = st.columns(4)
-sections = [
-    ("Today", "🌱 Today"),
-    ("Compost", "♻️ Compost"),
-    ("My Plants", "🪴 My Plants"),
-    ("Plant Doctor", "🩺 Plant Doctor"),
-]
-for col, (s_key, s_label) in zip(sec_cols, sections):
+nav_cols = st.columns(4)
+for col, (s_key, s_label) in zip(
+    nav_cols,
+    [
+        ("Today", "🌱 Today"),
+        ("Compost", "♻️ Compost"),
+        ("My Plants", "🪴 My Plants"),
+        ("Plant Doctor", "🩺 Plant Doctor"),
+    ],
+):
     with col:
-        if st.button(s_label, key=f"sec_{s_key}", use_container_width=True, type="primary" if st.session_state.main_section == s_key else "secondary"):
+        if st.button(
+            s_label,
+            key=f"main_nav_{s_key}",
+            use_container_width=True,
+            type="primary" if st.session_state.main_section == s_key else "secondary",
+        ):
             st.session_state.main_section = s_key
             st.rerun()
 
@@ -347,19 +545,22 @@ if section == "Today":
     st.caption(f"A little care, every day · {date.today().strftime('%A, %d %B %Y')}")
 
     sel_day = st.session_state.selected_day
-    tasks = _all_tasks_on_date(sel_day)
-    done_cnt = sum(1 for t in tasks if st.session_state.task_completions.get(t["key"], False))
-    tot_cnt = len(tasks)
-    pct = int((done_cnt / tot_cnt) * 100) if tot_cnt else 0
+    day_tasks = _all_tasks_on_date(sel_day)
+    done_count = sum(1 for t in day_tasks if st.session_state.task_completions.get(t["key"], False))
+    total_count = len(day_tasks)
+    progress_pct = int((done_count / total_count) * 100) if total_count else 0
 
-    st.markdown(f"### Care checklist — {sel_day.strftime('%d %b %Y')}")
-    st.progress(pct / 100.0, text=f"{done_cnt} of {tot_cnt} completed ({pct}%)")
+    st.markdown(f"### Today's care · {sel_day.strftime('%d %b %Y')}")
+    st.progress(progress_pct / 100.0, text=f"{done_count} of {total_count} completed ({progress_pct}%)")
 
-    if not tasks:
-        st.markdown('<div class="tt-card">No scheduled tasks for this date yet. Add plants in <b>My Plants</b> or add a custom reminder below.</div>', unsafe_allow_html=True)
+    if not day_tasks:
+        st.markdown(
+            '<div class="tt-card">No tasks scheduled for this date yet. Add plants in <b>My Plants</b> or add a custom reminder below.</div>',
+            unsafe_allow_html=True,
+        )
     else:
-        for t in tasks:
-            checked = bool(st.session_state.task_completions.get(t["key"], False))
+        for t in day_tasks:
+            was_done = bool(st.session_state.task_completions.get(t["key"], False))
             st.markdown(
                 f"""
                 <div class="tt-card">
@@ -370,48 +571,60 @@ if section == "Today":
                 """,
                 unsafe_allow_html=True,
             )
-            new_val = st.checkbox("Completed", value=checked, key=f"done_{t['key']}")
-            st.session_state.task_completions[t["key"]] = new_val
+            new_done = st.checkbox("Mark task completed", value=was_done, key=f"chk_{t['key']}")
+            if new_done != was_done:
+                st.session_state.task_completions[t["key"]] = new_done
+                _save_task_completion(t["key"], new_done)
 
-    if tot_cnt > 0 and st.button("Reset checklist for this day"):
-        for t in tasks:
+    if total_count > 0 and st.button("Reset checklist for this day"):
+        for t in day_tasks:
             st.session_state.task_completions[t["key"]] = False
+            _save_task_completion(t["key"], False)
         st.rerun()
 
     st.markdown("---")
     st.markdown("## My Garden Calendar")
-    plant_filter_opts = ["All plants"] + [
+    plant_filter_list = ["All plants"] + [
         f"{p['emoji']} {p['name']}"
         for p in PLANTS_DB
-        if any(e["plant_id"] == p["id"] for e in st.session_state.garden_plants)
+        if any(gp["plant_id"] == p["id"] for gp in st.session_state.garden_plants)
     ]
-    if st.session_state.cal_plant_filter not in plant_filter_opts:
+    if st.session_state.cal_plant_filter not in plant_filter_list:
         st.session_state.cal_plant_filter = "All plants"
     st.session_state.cal_plant_filter = st.selectbox(
         "Filter calendar by plant",
-        plant_filter_opts,
-        index=plant_filter_opts.index(st.session_state.cal_plant_filter),
+        plant_filter_list,
+        index=plant_filter_list.index(st.session_state.cal_plant_filter),
     )
 
-    _render_month_calendar(sel_day)
+    _render_calendar_grid(sel_day)
+
+    filtered_day_tasks = _all_tasks_on_date(sel_day, st.session_state.cal_plant_filter)
+    st.markdown(f"#### Scheduled items on {sel_day.strftime('%d %b %Y')}")
+    if not filtered_day_tasks:
+        st.caption("No scheduled tasks or reminders on this date.")
+    else:
+        for ft in filtered_day_tasks:
+            st.markdown(f"- **{ft['emoji']} {ft['title']}** — {ft['detail']}")
 
     with st.expander("➕ Add custom reminder or note on calendar", expanded=False):
         rem_plant = st.selectbox("Plant or topic", ["General Garden"] + [f"{p['emoji']} {p['name']}" for p in PLANTS_DB])
-        rem_date = st.date_input("Reminder date", value=sel_day, key="rem_dt")
-        rem_title = st.text_input("Reminder / note title", placeholder="e.g., Check terrace shade cloth")
-        rem_note = st.text_input("Details", placeholder="Optional note")
-        if st.button("Save Reminder to Calendar", type="primary"):
+        rem_date = st.date_input("Reminder date", value=sel_day, key="rem_date_input")
+        rem_title = st.text_input("Reminder title", placeholder="e.g., Check terrace afternoon shade")
+        rem_note = st.text_input("Note", placeholder="Optional details")
+        if st.button("Add to Calendar", type="primary"):
             if rem_title.strip():
-                st.session_state.custom_reminders.append(
+                _add_reminder_db(
                     {
                         "date": rem_date.isoformat(),
                         "plant_label": rem_plant,
+                        "plant_id": "custom",
                         "title": rem_title.strip(),
-                        "detail": rem_note.strip() or "Custom garden reminder.",
+                        "detail": rem_note.strip() or "Custom garden note.",
                         "tag": "Custom Reminder",
                     }
                 )
-                st.success("Reminder added to calendar.")
+                st.success("Saved reminder to calendar.")
                 st.rerun()
 
 
@@ -421,112 +634,112 @@ elif section == "Compost":
     st.markdown("### Your compost mix")
     st.caption("Enter the materials you currently have (kg). You do not need to fill every field.")
 
-    mat_keys = list(MATERIAL_DISPLAY_NAMES.keys())
+    mat_keys = list(MATERIAL_LABELS.keys())
     cols = st.columns(2)
     for idx, m_key in enumerate(mat_keys):
-        disp_label = MATERIAL_DISPLAY_NAMES[m_key]
-        cur_v = float(st.session_state.waste_weights.get(m_key, 0.0))
+        disp_lbl = MATERIAL_LABELS[m_key]
+        cur_val = float(st.session_state.waste_weights.get(m_key, 0.0))
         with cols[idx % 2]:
-            entered = st.number_input(
-                f"{disp_label} (kg)",
+            val = st.number_input(
+                f"{disp_lbl} (kg)",
                 min_value=0.0,
                 max_value=500.0,
-                value=cur_v,
+                value=cur_val,
                 step=0.5,
-                key=f"mat_in_{m_key}",
+                key=f"w_in_{m_key}",
             )
-            if entered > 0:
-                st.session_state.waste_weights[m_key] = entered
+            if val > 0:
+                st.session_state.waste_weights[m_key] = val
             elif m_key in st.session_state.waste_weights:
                 del st.session_state.waste_weights[m_key]
 
     if st.button("Analyse my materials", type="primary", use_container_width=True):
         st.session_state.analysed_weights = dict(st.session_state.waste_weights)
+        _save_compost_db(st.session_state.analysed_weights, st.session_state.day3_temp, st.session_state.day7_temp)
 
     mix = analyze_mix(st.session_state.analysed_weights)
 
     st.markdown("### Mixing recipe")
-    rec_clean = {MATERIAL_DISPLAY_NAMES.get(k, k): v for k, v in mix.recommended_weights.items() if v > 0}
-    if rec_clean:
+    rec_items = {MATERIAL_LABELS.get(k, k): v for k, v in mix.recommended_weights.items() if v > 0}
+    if rec_items:
         fig, ax = plt.subplots(figsize=(5.4, 3.4))
         fig.patch.set_facecolor("#FFFFFF")
         ax.set_facecolor("#FFFFFF")
-        colors = ["#344E41", "#76543B", "#606C38", "#A3B18A", "#8C6D46", "#4A6B5D", "#9C7A54", "#B5C29E"]
+        colors = ["#344E41", "#76543B", "#606C38", "#A3B18A", "#8B6B4A", "#4A6B5D", "#9B7B56", "#BAC6A5"]
         ax.pie(
-            list(rec_clean.values()),
-            labels=[f"{k} ({v:.1f} kg)" for k, v in rec_clean.items()],
+            list(rec_items.values()),
+            labels=[f"{k} ({v:.1f} kg)" for k, v in rec_items.items()],
             autopct="%1.0f%%",
             startangle=140,
-            colors=colors[: len(rec_clean)],
+            colors=colors[: len(rec_items)],
             textprops={"color": "#292D27", "fontsize": 9},
         )
-        ax.set_title("Recommended Recipe Balance", color="#344E41", fontsize=11, fontweight="bold")
+        ax.set_title("Recommended Mixing Recipe", color="#344E41", fontsize=11, fontweight="bold")
         st.pyplot(fig)
         plt.close(fig)
 
-    advice_li = "".join(f"<li>{a}</li>" for a in mix.plain_advice)
+    advice_html = "".join(f"<li>{item}</li>" for item in mix.plain_advice)
     st.markdown(
         f"""
         <div class="tt-card-sage">
-          <b>Recipe status: {mix.status_label}</b> · Total: <b>{mix.total_kg:.1f} kg</b> ·
+          <b>Mix assessment: {mix.status_label}</b> · Total: <b>{mix.total_kg:.1f} kg</b> ·
           Moisture: <b>{mix.moisture_pct:.0f}%</b> · Wet/Dry balance: <b>{mix.cn_ratio:.0f}:1</b>
-          <ul style="margin:6px 0 0 0; padding-left:18px;">{advice_li}</ul>
+          <ul style="margin:6px 0 0 0; padding-left:18px;">{advice_html}</ul>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    # Optional temperature check (Day 3 and Day 7)
     st.markdown("### Optional temperature check")
-    st.caption("If you have a compost thermometer, enter your Day 3 and Day 7 centre readings. You can skip this if you don't have one.")
-    tc1, tc2 = st.columns(2)
-    with tc1:
+    st.caption("Optional: If you have a compost thermometer, enter your Day 3 and Day 7 centre readings. Skip if you don't have one.")
+    t_c1, t_c2 = st.columns(2)
+    with t_c1:
         st.session_state.day3_temp = st.number_input("Day 3 centre reading (°C)", min_value=0.0, max_value=80.0, value=float(st.session_state.day3_temp), step=0.5)
-    with tc2:
+    with t_c2:
         st.session_state.day7_temp = st.number_input("Day 7 centre reading (°C)", min_value=0.0, max_value=80.0, value=float(st.session_state.day7_temp), step=0.5)
+    _save_compost_db(st.session_state.analysed_weights, st.session_state.day3_temp, st.session_state.day7_temp)
 
-    obs: Optional[tuple] = None
+    obs_temp: Optional[tuple] = None
     if st.session_state.day7_temp > 0:
-        obs = (7, float(st.session_state.day7_temp))
+        obs_temp = (7, float(st.session_state.day7_temp))
     elif st.session_state.day3_temp > 0:
-        obs = (3, float(st.session_state.day3_temp))
+        obs_temp = (3, float(st.session_state.day3_temp))
 
-    # 21-Day Pile Simulation: Turned vs. Unturned (no unnecessary graphs)
     st.markdown("### 21-Day Pile Simulation: Turned vs. Unturned")
     st.markdown(
         """
         <div class="tt-card">
-          <b>Quick guide:</b> <b>Turned pile</b> = regular mixing for fresh air · <b>Unturned pile</b> = left unmixed ·
-          <b>Temperature</b> = estimated centre warmth · <b>Moisture</b> = wet/dry balance · <b>Turning days</b> = suggested days to mix.
+          <b>Turned pile</b>: regular mixing for fresh air · <b>Unturned pile</b>: left unmixed ·
+          <b>Temperature</b>: estimated centre warmth · <b>Moisture</b>: wet/dry balance · <b>Turning days</b>: suggested days to mix.
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    sim_turned = simulate_compost_21d(mix=mix, ambient_temp_c=28.0, enable_smart_turning=True, observed_reading=obs)
-    sim_unturned = simulate_compost_21d(mix=mix, ambient_temp_c=28.0, enable_smart_turning=False, observed_reading=obs)
+    sim_turned = simulate_compost_21d(mix=mix, ambient_temp_c=28.0, enable_smart_turning=True, observed_reading=obs_temp)
+    sim_unturned = simulate_compost_21d(mix=mix, ambient_temp_c=28.0, enable_smart_turning=False, observed_reading=obs_temp)
 
-    c_turn, c_unturn = st.columns(2)
-    with c_turn:
+    s_c1, s_c2 = st.columns(2)
+    with s_c1:
         st.markdown(
             f"""
             <div class="tt-card-sage">
               <b>Turned pile</b><br>
-              • Peak temperature: <b>{sim_turned.core_temp_c.max():.0f} °C</b><br>
-              • Moisture estimate: <b>{mix.moisture_pct:.0f}%</b> ({mix.status_label})<br>
+              • Temperature (peak): <b>{sim_turned.core_temp_c.max():.0f} °C</b><br>
+              • Moisture: <b>{mix.moisture_pct:.0f}%</b> ({mix.status_label})<br>
               • Turning days: <b>{sim_turned.turning_days if sim_turned.turning_days else "None needed"}</b><br>
               • Low-air days: <b>{sim_turned.low_air_days_count} of 21</b>
             </div>
             """,
             unsafe_allow_html=True,
         )
-    with c_unturn:
+    with s_c2:
         st.markdown(
             f"""
             <div class="tt-card-brown">
               <b>Unturned pile</b><br>
-              • Peak temperature: <b>{sim_unturned.core_temp_c.max():.0f} °C</b><br>
-              • Moisture estimate: <b>{mix.moisture_pct:.0f}%</b><br>
+              • Temperature (peak): <b>{sim_unturned.core_temp_c.max():.0f} °C</b><br>
+              • Moisture: <b>{mix.moisture_pct:.0f}%</b><br>
               • Turning days: <b>None (unturned)</b><br>
               • Low-air days: <b>{sim_unturned.low_air_days_count} of 21</b>
             </div>
@@ -534,79 +747,76 @@ elif section == "Compost":
             unsafe_allow_html=True,
         )
 
-    with st.expander("Day-by-day 21-day timeline (Turned pile)", expanded=False):
-        for d_idx, day_val in enumerate(sim_turned.days):
-            turn_flag = " · 🔄 Turn pile today" if int(day_val) in sim_turned.turning_days else ""
+    with st.expander("21-day timeline (Turned pile)", expanded=False):
+        for idx_d, day_val in enumerate(sim_turned.days):
+            turn_note = " · Turn pile today" if int(day_val) in sim_turned.turning_days else ""
             st.markdown(
-                f"- **Day {int(day_val)}**: ~{sim_turned.core_temp_c[d_idx]:.0f} °C centre · {sim_turned.min_oxygen_pct[d_idx]:.0f}% lowest air{turn_flag}"
+                f"- **Day {int(day_val)}**: ~{sim_turned.core_temp_c[idx_d]:.0f} °C centre · {sim_turned.min_oxygen_pct[idx_d]:.0f}% lowest air{turn_note}"
             )
 
 
 # ==================== 3. MY PLANTS: ADD/REMOVE, PLANT-SPECIFIC STAGES & NOTES ====================
 elif section == "My Plants":
     st.markdown("## My Plants")
-    st.caption("Each plant uses its own growth timeline and care needs—no single generic schedule forced onto every plant.")
+    st.caption("Each plant uses its own growth timeline, care needs, and maturity estimate.")
 
-    plant_map = {p["id"]: p for p in PLANTS_DB}
-    choice_labels = [f"{p['emoji']} {p['name']} ({p['category']} · {p['days_to_ready']})" for p in PLANTS_DB]
+    plant_lookup = {p["id"]: p for p in PLANTS_DB}
+    labels_all = [f"{p['emoji']} {p['name']} ({p['category']} · {p['days_to_ready']})" for p in PLANTS_DB]
     label_to_id = {f"{p['emoji']} {p['name']} ({p['category']} · {p['days_to_ready']})": p["id"] for p in PLANTS_DB}
 
-    with st.container():
-        st.markdown("<div class='tt-card-sage'><b>Add a plant to My Plants</b></div>", unsafe_allow_html=True)
-        add_sel = st.selectbox("Select plant from all 50", choice_labels)
-        add_dt = st.date_input("Planting / start date", value=date.today(), key="add_plant_dt")
-        add_note = st.text_input("Optional note (pot size, location, or reminder)", placeholder="e.g., East balcony pot, check soil before watering")
-        if st.button("Add Plant", type="primary", use_container_width=True):
-            st.session_state.garden_plants.append(
-                {
-                    "plant_id": label_to_id[add_sel],
-                    "planted_on": add_dt.isoformat(),
-                    "note": add_note.strip() or "Added to My Plants",
-                }
-            )
-            st.success(f"Added {add_sel}!")
-            st.rerun()
+    st.markdown("<div class='tt-card-sage'><b>Add a plant to My Plants</b></div>", unsafe_allow_html=True)
+    new_plant_lbl = st.selectbox("Choose from 50 plants", labels_all)
+    new_plant_dt = st.date_input("Planting / start date", value=date.today(), key="mp_start_dt")
+    new_plant_note = st.text_input("Note (location, pot, or reminder)", placeholder="e.g., West-facing terrace, check soil before watering")
+    if st.button("Add Plant", type="primary", use_container_width=True):
+        st.session_state.garden_plants.append(
+            {
+                "plant_id": label_to_id[new_plant_lbl],
+                "planted_on": new_plant_dt.isoformat(),
+                "note": new_plant_note.strip() or "Added to My Plants",
+            }
+        )
+        _save_garden_plants(st.session_state.garden_plants)
+        st.success("Plant added to My Plants and calendar.")
+        st.rerun()
 
-    st.markdown("### Your tracked plants & growth stages")
-    for idx, entry in enumerate(list(st.session_state.garden_plants)):
-        pl = plant_map.get(entry["plant_id"])
+    st.markdown("### Your plants & growth timelines")
+    for idx, gp in enumerate(list(st.session_state.garden_plants)):
+        pl = plant_lookup.get(gp["plant_id"])
         if not pl:
             continue
-        p_date = date.fromisoformat(entry["planted_on"])
-        age_d = max(1, (date.today() - p_date).days + 1)
+        age_d = max(1, (date.today() - date.fromisoformat(gp["planted_on"])).days + 1)
         cur_stg = get_current_stage_for_plant(pl, age_d)
         all_stgs = get_plant_growth_stages(pl)
-        stage_list_html = "".join(f"<li><b>{s['label']}:</b> {s['focus']} — <i>{s['feeding']}</i></li>" for s in all_stgs)
+        stgs_html = "".join(f"<li><b>{s['label']}:</b> {s['focus']} — <i>{s['feeding']}</i></li>" for s in all_stgs)
 
         st.markdown(
             f"""
             <div class="tt-card">
               <div style="font-weight:700; font-size:1.05rem; color:#344E41;">
-                {pl['emoji']} {pl['name']} · Day {age_d} (Est. maturity: {pl['days_to_ready']})
+                {pl['emoji']} {pl['name']} · Day {age_d} · Maturity: {pl['days_to_ready']}
               </div>
               <div style="font-size:0.86rem; color:#76543B; margin-top:2px;">
-                Current stage: <b>{cur_stg['label']}</b> · Note: {entry.get('note', '')}
+                Current stage: <b>{cur_stg['label']}</b> · Note: {gp.get('note', '')}
               </div>
-              <div style="margin-top:8px; font-size:0.9rem;">
-                <b>Plant-specific growth stages:</b>
-                <ul style="margin:4px 0 0 0; padding-left:18px;">{stage_list_html}</ul>
-              </div>
+              <ul style="margin:8px 0 0 0; padding-left:18px; font-size:0.9rem;">{stgs_html}</ul>
             </div>
             """,
             unsafe_allow_html=True,
         )
-        if st.button(f"Remove {pl['name']}", key=f"rem_plant_{idx}"):
+        if st.button(f"Remove {pl['name']}", key=f"del_mp_{idx}"):
             st.session_state.garden_plants.pop(idx)
+            _save_garden_plants(st.session_state.garden_plants)
             st.rerun()
 
 
 # ==================== 4. PLANT DOCTOR: ADAPTIVE QUIZ + RANKED REPORT + VIDEO ====================
 elif section == "Plant Doctor":
     st.markdown("## Plant Doctor")
-    st.caption("Adaptive quiz tailored to your plant and symptoms—most checks take 7–10 questions.")
+    st.caption("Adaptive quiz tailored to your plant and symptoms—most checks take 7–11 questions.")
 
     if st.session_state.pd_report is None:
-        plant_map = {p["id"]: p for p in PLANTS_DB}
+        plant_lookup = {p["id"]: p for p in PLANTS_DB}
         questions = build_adaptive_questions(
             plant_id=st.session_state.pd_plant_id,
             answers=st.session_state.pd_answers,
@@ -619,47 +829,51 @@ elif section == "Plant Doctor":
         st.markdown(f"<div class='tt-card-sage'><b>{q['text']}</b></div>", unsafe_allow_html=True)
 
         if q["kind"] == "plant":
-            quick_ids = ["tomato", "rose", "marigold", "spinach"]
             q_cols = st.columns(4)
-            for col, qid in zip(q_cols, quick_ids):
-                pl = plant_map[qid]
+            for col, qid in zip(q_cols, ["tomato", "rose", "marigold", "spinach"]):
+                pl = plant_lookup[qid]
                 with col:
-                    if st.button(f"{pl['emoji']} {pl['name']}", key=f"pd_q_{qid}", use_container_width=True, type="primary" if st.session_state.pd_plant_id == qid else "secondary"):
+                    if st.button(
+                        f"{pl['emoji']} {pl['name']}",
+                        key=f"pd_quick_{qid}",
+                        use_container_width=True,
+                        type="primary" if st.session_state.pd_plant_id == qid else "secondary",
+                    ):
                         st.session_state.pd_plant_id = qid
                         st.rerun()
-            all_opts = {f"{p['emoji']} {p['name']} ({p['category']})": p["id"] for p in PLANTS_DB}
-            cur_pl = plant_map[st.session_state.pd_plant_id]
+            all_map = {f"{p['emoji']} {p['name']} ({p['category']})": p["id"] for p in PLANTS_DB}
+            cur_pl = plant_lookup[st.session_state.pd_plant_id]
             cur_lbl = f"{cur_pl['emoji']} {cur_pl['name']} ({cur_pl['category']})"
-            picked = st.selectbox("Or pick from all 50 plants", list(all_opts.keys()), index=list(all_opts.keys()).index(cur_lbl))
-            st.session_state.pd_plant_id = all_opts[picked]
+            picked_lbl = st.selectbox("Or choose from all 50 plants", list(all_map.keys()), index=list(all_map.keys()).index(cur_lbl))
+            st.session_state.pd_plant_id = all_map[picked_lbl]
         else:
-            labels = list(q["options"].keys())
+            opt_labels = list(q["options"].keys())
             prev_val = st.session_state.pd_answers.get(q["id"])
-            def_i = 0
-            for i, lbl in enumerate(labels):
+            def_idx = 0
+            for i, lbl in enumerate(opt_labels):
                 if q["options"][lbl] == prev_val:
-                    def_i = i
+                    def_idx = i
                     break
-            chosen_lbl = st.radio("Select an answer:", labels, index=def_i, key=f"pd_ans_{q['id']}")
-            st.session_state.pd_answers[q["id"]] = q["options"][chosen_lbl]
+            chosen = st.radio("Choose an option:", opt_labels, index=def_idx, key=f"pd_opt_{q['id']}")
+            st.session_state.pd_answers[q["id"]] = q["options"][chosen]
 
         with st.expander("📷 Optional photo clue (visual reference only)", expanded=False):
-            photo = st.file_uploader("Upload a photo of the leaf or plant", type=["jpg", "jpeg", "png"])
-            if photo is not None:
-                st.image(photo, caption="Photo attached as a visual clue—not a confirmed diagnosis.", width=240)
+            photo_clue = st.file_uploader("Upload a leaf or plant photo", type=["jpg", "jpeg", "png"])
+            if photo_clue is not None:
+                st.image(photo_clue, caption="Visual clue attached—not a confirmed diagnosis.", width=240)
 
-        nav_b1, nav_b2 = st.columns(2)
-        with nav_b1:
+        b1, b2 = st.columns(2)
+        with b1:
             if step > 0 and st.button("Back", use_container_width=True):
                 st.session_state.pd_step = step - 1
                 st.rerun()
-        with nav_b2:
+        with b2:
             if step < total_q - 1:
                 if st.button("Next", type="primary", use_container_width=True):
                     st.session_state.pd_step = step + 1
                     st.rerun()
             else:
-                if st.button("See Plant Doctor Report", type="primary", use_container_width=True):
+                if st.button("Get Plant Doctor Report", type="primary", use_container_width=True):
                     st.session_state.pd_report = diagnose_plant_doctor(
                         plant_id=st.session_state.pd_plant_id,
                         answers=st.session_state.pd_answers,
@@ -675,9 +889,9 @@ elif section == "Plant Doctor":
             st.session_state.pd_answers = {}
             st.rerun()
 
-        ranked_html = "".join(
-            f"<li><b>{item['title']}</b> — <i>{item['likelihood']}</i>: {item['why']}</li>"
-            for item in rep["ranked_causes"]
+        causes_html = "".join(
+            f"<li><b>{c['title']}</b> — <i>{c['likelihood']}</i>: {c['why']}</li>"
+            for c in rep["ranked_causes"]
         )
         checks_html = "".join(f"<li>{c}</li>" for c in rep["checks_first"])
         actions_html = "".join(f"<li>{a}</li>" for a in rep["immediate_actions"])
@@ -694,8 +908,8 @@ elif section == "Plant Doctor":
             </div>
 
             <div class="tt-card">
-              <b>Possible explanations (ranked)</b>
-              <ul style="margin:6px 0 12px 0; padding-left:18px;">{ranked_html}</ul>
+              <b>Most likely explanations (ranked)</b>
+              <ul style="margin:6px 0 12px 0; padding-left:18px;">{causes_html}</ul>
 
               <b>Checks to distinguish between causes</b>
               <ul style="margin:6px 0 12px 0; padding-left:18px;">{checks_html}</ul>
@@ -708,7 +922,7 @@ elif section == "Plant Doctor":
             </div>
 
             <div class="tt-card-brown">
-              <b>Follow-up care checklist &amp; when to ask an expert</b>
+              <b>Follow-up care checklist &amp; expert boundary</b>
               <ul style="margin:6px 0 10px 0; padding-left:18px;">{plan_html}</ul>
               <div style="font-size:0.88rem;"><b>When to seek help from a local gardening expert:</b> {rep['when_to_ask_expert']}</div>
             </div>
@@ -716,36 +930,34 @@ elif section == "Plant Doctor":
             unsafe_allow_html=True,
         )
 
-        plan_start = st.date_input("Start date for care plan reminders", value=date.today(), key="pd_cal_start")
-        if st.button("Add follow-up care steps to My Garden Calendar", type="primary", use_container_width=True):
-            for p in rep["follow_up_plan"]:
-                d_target = plan_start + timedelta(days=p["day_offset"])
-                st.session_state.custom_reminders.append(
+        plan_start = st.date_input("Start date for care checklist reminders", value=date.today(), key="pd_plan_start")
+        if st.button("Add care checklist to My Garden Calendar", type="primary", use_container_width=True):
+            for item in rep["follow_up_plan"]:
+                d_step = plan_start + timedelta(days=item["day_offset"])
+                _add_reminder_db(
                     {
-                        "date": d_target.isoformat(),
+                        "date": d_step.isoformat(),
                         "plant_label": f"{pl['emoji']} {pl['name']}",
                         "plant_id": pl["id"],
-                        "title": p["title"],
-                        "detail": p["detail"],
-                        "tag": f"Plant Doctor ({p['when']})",
+                        "title": item["title"],
+                        "detail": item["detail"],
+                        "tag": f"Plant Doctor ({item['when']})",
                     }
                 )
-            st.success(f"Added {len(rep['follow_up_plan'])} care steps for {pl['name']} to your calendar!")
+            st.success(f"Added care checklist steps for {pl['name']} to your calendar!")
 
         st.markdown("### Relevant video tutorial")
         st.caption(rep["video_title"])
         st.video(rep["video_url"])
 
         st.markdown("### Did the plant improve?")
-        outcome_choice = st.radio(
-            "Record outcome later:",
-            ["Improved — new leaves/growth look healthier", "Partially improved — still monitoring", "Not improved — needs closer look"],
-            key="pd_out_radio",
+        out_sel = st.radio(
+            "Record follow-up outcome:",
+            ["Improved — healthier growth", "Partially improved — still monitoring", "Not improved — needs closer check"],
+            key="pd_outcome_choice",
         )
-        if st.button("Save outcome note"):
-            st.session_state.pd_outcomes.append(
-                {"date": date.today().isoformat(), "plant": f"{pl['emoji']} {pl['name']}", "status": outcome_choice}
-            )
+        if st.button("Save outcome"):
+            _save_outcome_db(f"{pl['emoji']} {pl['name']}", out_sel)
             st.success("Outcome saved.")
-        for o in reversed(st.session_state.pd_outcomes[-4:]):
-            st.caption(f"• {o['date']} · {o['plant']}: {o['status']}")
+        for item in st.session_state.pd_outcomes[:4]:
+            st.caption(f"• {item['date']} · {item['plant']}: {item['status']}")
