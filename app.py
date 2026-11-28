@@ -4,7 +4,7 @@ Includes:
 - Chic sage / olive / forest / warm-brown / cream palette with high-contrast dark text
 - YouTube-inspired layout: top sub-view chips + docked bottom icon bar (Home, Lib, Add, Me)
 - Local SQLite storage for accounts, garden plants, calendar events/reminders, task completions, compost & outcomes
-- Home: Active & complete checklists + Google Calendar-style month grid & event creator with categories
+- Home: Active & complete checklists + Google Calendar-style month grid & event creator/editor with categories
 - Lib: Top sub-chips for My Plants (growth timelines + calendar reminders), Compost (mix, pie chart, optional temp, 21-day turned box grid), and Plant Doctor (adaptive quiz + report + video)
 - Add: Quick Google-style event / reminder composer or add plant
 - Me: Sign in / Sign up / My Account, JSON/CSV backup & restore, and analyzed garden report
@@ -115,24 +115,6 @@ st.markdown(
         padding: 9px 6px;
         margin-bottom: 8px;
         text-align: center;
-    }
-
-    .tt-gcal-day {
-        background-color: var(--card);
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        padding: 6px 4px;
-        text-align: center;
-        min-height: 54px;
-    }
-
-    .tt-gcal-day-sel {
-        background-color: var(--sage-tint);
-        border: 2px solid var(--forest);
-        border-radius: 10px;
-        padding: 6px 4px;
-        text-align: center;
-        min-height: 54px;
     }
 
     .tt-dot-row {
@@ -319,6 +301,30 @@ def _init_db() -> None:
         pass
 
 
+def _reload_reminders_from_db() -> List[Dict]:
+    rems: List[Dict] = []
+    try:
+        with sqlite3.connect(DB_FILE) as conn:
+            for db_id, d_str, p_lbl, p_id, title, detail, cat, slot in conn.execute(
+                "SELECT id, rem_date, plant_label, plant_id, title, detail, category, time_slot FROM reminders ORDER BY id ASC"
+            ).fetchall():
+                rems.append(
+                    {
+                        "id": db_id,
+                        "date": d_str,
+                        "plant_label": p_lbl,
+                        "plant_id": p_id,
+                        "title": title,
+                        "detail": detail,
+                        "category": cat or "Custom note / task",
+                        "time_slot": slot or "Morning",
+                    }
+                )
+    except sqlite3.Error:
+        rems = list(st.session_state.get("custom_reminders", []))
+    return rems
+
+
 def _save_garden_plants(plants_list: List[Dict]) -> None:
     try:
         with sqlite3.connect(DB_FILE) as conn:
@@ -344,10 +350,9 @@ def _save_task_completion(task_key: str, done: bool) -> None:
 
 
 def _add_reminder_db(rem: Dict) -> None:
-    st.session_state.custom_reminders.append(rem)
     try:
         with sqlite3.connect(DB_FILE) as conn:
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO reminders (rem_date, plant_label, plant_id, title, detail, category, time_slot) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     rem["date"],
@@ -359,8 +364,50 @@ def _add_reminder_db(rem: Dict) -> None:
                     rem.get("time_slot", "Morning"),
                 ),
             )
+            rem_copy = dict(rem)
+            rem_copy["id"] = cur.lastrowid
+            st.session_state.custom_reminders.append(rem_copy)
+            return
     except sqlite3.Error:
         pass
+    st.session_state.custom_reminders.append(rem)
+
+
+def _update_reminder_db(rem_idx: int, updated: Dict) -> None:
+    target = st.session_state.custom_reminders[rem_idx]
+    merged = {**target, **updated}
+    st.session_state.custom_reminders[rem_idx] = merged
+    if "id" in merged and merged["id"] is not None:
+        try:
+            with sqlite3.connect(DB_FILE) as conn:
+                conn.execute(
+                    """
+                    UPDATE reminders
+                    SET rem_date=?, plant_label=?, title=?, detail=?, category=?, time_slot=?
+                    WHERE id=?
+                    """,
+                    (
+                        merged["date"],
+                        merged["plant_label"],
+                        merged["title"],
+                        merged.get("detail", ""),
+                        merged.get("category", "Custom note / task"),
+                        merged.get("time_slot", "Morning"),
+                        merged["id"],
+                    ),
+                )
+        except sqlite3.Error:
+            pass
+
+
+def _delete_reminder_db(rem_idx: int) -> None:
+    target = st.session_state.custom_reminders.pop(rem_idx)
+    if "id" in target and target["id"] is not None:
+        try:
+            with sqlite3.connect(DB_FILE) as conn:
+                conn.execute("DELETE FROM reminders WHERE id=?", (target["id"],))
+        except sqlite3.Error:
+            pass
 
 
 def _save_compost_db(weights: Dict[str, float], d3: float, d7: float) -> None:
@@ -404,6 +451,10 @@ def _load_initial_state() -> None:
         st.session_state.home_chip = "Today & Calendar"
     if "lib_chip" not in st.session_state:
         st.session_state.lib_chip = "My Plants"
+    if "add_chip" not in st.session_state:
+        st.session_state.add_chip = "Calendar Event"
+    if "editing_rem_idx" not in st.session_state:
+        st.session_state.editing_rem_idx = None
     if "current_user" not in st.session_state:
         st.session_state.current_user = {
             "username": "ria_gardener",
@@ -448,26 +499,7 @@ def _load_initial_state() -> None:
         st.session_state.task_completions = done_map
 
     if "custom_reminders" not in st.session_state:
-        rems: List[Dict] = []
-        try:
-            with sqlite3.connect(DB_FILE) as conn:
-                for _, d_str, p_lbl, p_id, title, detail, cat, slot in conn.execute(
-                    "SELECT id, rem_date, plant_label, plant_id, title, detail, category, time_slot FROM reminders ORDER BY id ASC"
-                ).fetchall():
-                    rems.append(
-                        {
-                            "date": d_str,
-                            "plant_label": p_lbl,
-                            "plant_id": p_id,
-                            "title": title,
-                            "detail": detail,
-                            "category": cat or "Custom note / task",
-                            "time_slot": slot or "Morning",
-                        }
-                    )
-        except sqlite3.Error:
-            pass
-        st.session_state.custom_reminders = rems
+        st.session_state.custom_reminders = _reload_reminders_from_db()
 
     if "waste_weights" not in st.session_state:
         w_init = {"Kitchen scraps": 2.0, "Dry leaves": 3.0}
@@ -615,6 +647,8 @@ def _all_tasks_on_date(
             items.append(
                 {
                     "key": f"{target_day.isoformat()}|rem|{idx}",
+                    "rem_idx": idx,
+                    "is_custom": True,
                     "plant_id": rem.get("plant_id", "custom"),
                     "plant_name": rem["plant_label"],
                     "emoji": "📌",
@@ -622,6 +656,7 @@ def _all_tasks_on_date(
                     "category": rem_cat,
                     "stage": f"{rem_cat} · {slot}",
                     "title": f"{rem['plant_label']} — {rem['title']}",
+                    "raw_title": rem["title"],
                     "detail": rem.get("detail", ""),
                 }
             )
@@ -680,6 +715,7 @@ def _render_google_style_calendar(focus_day: date) -> None:
         if st.button("◀", key="gcal_prev_m", use_container_width=True):
             first_this = date(year, month, 1)
             st.session_state.selected_day = first_this - timedelta(days=1)
+            st.session_state.editing_rem_idx = None
             st.rerun()
     with nav_mid:
         st.markdown(
@@ -689,11 +725,13 @@ def _render_google_style_calendar(focus_day: date) -> None:
     with nav_today:
         if st.button("Today", key="gcal_jump_today", use_container_width=True):
             st.session_state.selected_day = date.today()
+            st.session_state.editing_rem_idx = None
             st.rerun()
     with nav_r:
         if st.button("▶", key="gcal_next_m", use_container_width=True):
             last_day_num = calendar.monthrange(year, month)[1]
             st.session_state.selected_day = date(year, month, last_day_num) + timedelta(days=1)
+            st.session_state.editing_rem_idx = None
             st.rerun()
 
     cols_h = st.columns(7)
@@ -715,7 +753,6 @@ def _render_google_style_calendar(focus_day: date) -> None:
                     d_obj = date(year, month, d_num)
                     ev_list = _all_tasks_on_date(d_obj, st.session_state.cal_plant_filter, st.session_state.cal_cat_filter)
                     is_sel = d_obj == st.session_state.selected_day
-                    # Build category dot indicators
                     cats_present = list(dict.fromkeys(x.get("category", "Custom note / task") for x in ev_list[:4]))
                     dots_html = "".join(
                         f"<span class='tt-dot' style='background:{CATEGORY_COLORS.get(c, '#344E41')};'></span>"
@@ -729,9 +766,16 @@ def _render_google_style_calendar(focus_day: date) -> None:
                         type="primary" if is_sel else "secondary",
                     ):
                         st.session_state.selected_day = d_obj
+                        st.session_state.editing_rem_idx = None
                         st.rerun()
                     if dots_html:
                         st.markdown(f"<div class='tt-dot-row'>{dots_html}</div>", unsafe_allow_html=True)
+
+    legend_html = " · ".join(
+        f"<span><span class='tt-dot' style='background:{hex_c}; margin-right:4px;'></span>{cat_n}</span>"
+        for cat_n, hex_c in CATEGORY_COLORS.items()
+    )
+    st.markdown(f"<div style='font-size:0.75rem; color:#76543B; margin-top:6px;'>{legend_html}</div>", unsafe_allow_html=True)
 
 
 def _render_event_composer(default_day: date, key_prefix: str = "gcal") -> None:
@@ -777,6 +821,35 @@ def _render_event_composer(default_day: date, key_prefix: str = "gcal") -> None:
             st.rerun()
         else:
             st.warning("Please enter an event or task title.")
+
+
+def _render_add_plant_form(default_day: date, key_prefix: str = "add_plant") -> None:
+    plant_lookup = {p["id"]: p for p in PLANTS_DB}
+    labels_all = [f"{p['emoji']} {p['name']} ({p['category']} · {p['days_to_ready']})" for p in PLANTS_DB]
+    label_to_id = {f"{p['emoji']} {p['name']} ({p['category']} · {p['days_to_ready']})": p["id"] for p in PLANTS_DB}
+
+    st.markdown("<div class='tt-card-sage'><b>Add a Plant to Your Garden</b></div>", unsafe_allow_html=True)
+    new_plant_lbl = st.selectbox("Choose from 50 plants", labels_all, key=f"{key_prefix}_sel")
+    new_plant_dt = st.date_input("Start / planting date", value=default_day, key=f"{key_prefix}_dt")
+    new_plant_note = st.text_input("Note", placeholder="e.g., Terrace grow bag", key=f"{key_prefix}_note")
+    auto_rem = st.checkbox("Add reminders all the way through growth to calendar", value=True, key=f"{key_prefix}_rem")
+    if st.button("Add Plant", type="primary", use_container_width=True, key=f"{key_prefix}_btn"):
+        pid_sel = label_to_id[new_plant_lbl]
+        st.session_state.garden_plants.append(
+            {
+                "plant_id": pid_sel,
+                "planted_on": new_plant_dt.isoformat(),
+                "note": new_plant_note.strip() or "Terrace grow",
+                "status": "Growing",
+            }
+        )
+        _save_garden_plants(st.session_state.garden_plants)
+        if auto_rem:
+            added_n = _add_full_growth_cycle_to_calendar(plant_lookup[pid_sel], new_plant_dt, new_plant_note.strip())
+            st.success(f"Added plant and {added_n} growth reminders to your calendar!")
+        else:
+            st.success("Plant added.")
+        st.rerun()
 
 
 def _build_backup_payload() -> Dict:
@@ -1085,6 +1158,43 @@ if yt_tab == "Home":
                     """,
                     unsafe_allow_html=True,
                 )
+                if ft.get("is_custom") and "rem_idx" in ft:
+                    r_idx = ft["rem_idx"]
+                    act_c1, act_c2 = st.columns(2)
+                    with act_c1:
+                        if st.button("Edit event", key=f"edit_rem_{r_idx}", use_container_width=True):
+                            st.session_state.editing_rem_idx = None if st.session_state.editing_rem_idx == r_idx else r_idx
+                            st.rerun()
+                    with act_c2:
+                        if st.button("Delete", key=f"del_rem_{r_idx}", use_container_width=True):
+                            if st.session_state.editing_rem_idx == r_idx:
+                                st.session_state.editing_rem_idx = None
+                            _delete_reminder_db(r_idx)
+                            st.rerun()
+
+                    if st.session_state.editing_rem_idx == r_idx and r_idx < len(st.session_state.custom_reminders):
+                        cur_r = st.session_state.custom_reminders[r_idx]
+                        ed_title = st.text_input("Title", value=cur_r["title"], key=f"ed_t_{r_idx}")
+                        ed_cat = st.selectbox(
+                            "Category",
+                            EVENT_CATEGORIES,
+                            index=EVENT_CATEGORIES.index(cur_r.get("category", "Custom note / task"))
+                            if cur_r.get("category", "Custom note / task") in EVENT_CATEGORIES
+                            else 4,
+                            key=f"ed_c_{r_idx}",
+                        )
+                        ed_detail = st.text_area("Notes", value=cur_r.get("detail", ""), height=65, key=f"ed_d_{r_idx}")
+                        if st.button("Save changes", type="primary", key=f"save_ed_{r_idx}"):
+                            _update_reminder_db(
+                                r_idx,
+                                {
+                                    "title": ed_title.strip() or cur_r["title"],
+                                    "category": ed_cat,
+                                    "detail": ed_detail.strip(),
+                                },
+                            )
+                            st.session_state.editing_rem_idx = None
+                            st.rerun()
 
         _render_event_composer(sel_day, key_prefix="home_gcal")
 
@@ -1130,31 +1240,7 @@ elif yt_tab == "Lib":
         st.caption("Your plants, growth timelines, and full-cycle calendar reminders.")
 
         plant_lookup = {p["id"]: p for p in PLANTS_DB}
-        labels_all = [f"{p['emoji']} {p['name']} ({p['category']} · {p['days_to_ready']})" for p in PLANTS_DB]
-        label_to_id = {f"{p['emoji']} {p['name']} ({p['category']} · {p['days_to_ready']})": p["id"] for p in PLANTS_DB}
-
-        st.markdown("<div class='tt-card-sage'><b>Add a plant</b></div>", unsafe_allow_html=True)
-        new_plant_lbl = st.selectbox("Choose from 50 plants", labels_all)
-        new_plant_dt = st.date_input("Start / planting date", value=date.today(), key="mp_start_dt")
-        new_plant_note = st.text_input("Note", placeholder="e.g., Terrace grow bag")
-        auto_rem = st.checkbox("Add reminders all the way through growth to calendar", value=True)
-        if st.button("Add Plant", type="primary", use_container_width=True):
-            pid_sel = label_to_id[new_plant_lbl]
-            st.session_state.garden_plants.append(
-                {
-                    "plant_id": pid_sel,
-                    "planted_on": new_plant_dt.isoformat(),
-                    "note": new_plant_note.strip() or "Terrace grow",
-                    "status": "Growing",
-                }
-            )
-            _save_garden_plants(st.session_state.garden_plants)
-            if auto_rem:
-                added_n = _add_full_growth_cycle_to_calendar(plant_lookup[pid_sel], new_plant_dt, new_plant_note.strip())
-                st.success(f"Added plant and {added_n} growth reminders to your calendar!")
-            else:
-                st.success("Plant added.")
-            st.rerun()
+        _render_add_plant_form(date.today(), key_prefix="lib_mp")
 
         st.markdown("### Your plants & growth timelines")
         for idx, gp in enumerate(list(st.session_state.garden_plants)):
@@ -1506,8 +1592,25 @@ elif yt_tab == "Lib":
 # ==================== 3. ADD (+ BUTTON LIKE YT) ====================
 elif yt_tab == "Add":
     st.markdown("## Quick Add")
-    st.caption("Add a Google-style calendar event/log or a new plant to your garden.")
-    _render_event_composer(st.session_state.selected_day, key_prefix="plus_gcal")
+    a_chips = ["Calendar Event", "Add Plant"]
+    ac_cols = st.columns(len(a_chips))
+    for col, c_lbl in zip(ac_cols, a_chips):
+        with col:
+            if st.button(
+                c_lbl,
+                key=f"yt_chip_a_{c_lbl}",
+                use_container_width=True,
+                type="primary" if st.session_state.add_chip == c_lbl else "secondary",
+            ):
+                st.session_state.add_chip = c_lbl
+                st.rerun()
+
+    if st.session_state.add_chip == "Calendar Event":
+        st.caption("Add a Google-style calendar event, observation log, or custom task.")
+        _render_event_composer(st.session_state.selected_day, key_prefix="plus_gcal")
+    else:
+        st.caption("Add a plant to your garden and schedule its growth-stage reminders.")
+        _render_add_plant_form(st.session_state.selected_day, key_prefix="plus_plant")
 
 
 # ==================== 4. ME (ACCOUNT, BACKUP & GARDEN REPORT) ====================
