@@ -1,18 +1,23 @@
 """
 TerraTwin — Growing a Greener Tomorrow
-Four main sections:
-1. Today — Conditional plant-specific checklist + My Garden Calendar
-2. Compost — Typable organic waste (kg), mixing pie chart, optional Day 3/Day 7 temperature check, Turned vs. Unturned 21-day simulation
-3. My Plants — Add/remove plants, plant-specific growth stages, maturity estimates & custom notes
-4. Plant Doctor — Adaptive Akinator-style quiz, ranked causes with uncertainty, expert help guidance, calendar steps & video guide
+Includes:
+- Chic sage / olive / forest / warm-brown / cream palette with high-contrast dark text
+- Local SQLite storage for accounts, garden plants, calendar events/reminders, task completions, compost & outcomes
+- Today: Daylio/Google-style calendar grid + Google-style event composer (with categories) + active & complete checklist views
+- Compost: Typable materials (kg), recipe pie chart, optional Day 3/Day 7 temperature check, Turned vs. Unturned + 21-day box grid
+- My Plants: Add/remove plants, full-growth-cycle calendar generator, plant-specific growth stages & notes
+- Plant Doctor: Adaptive quiz, ranked causes with uncertainty, expert help guidance, calendar steps & embedded video
+- Account & Insights (in My Account drawer/view): Sign in / Sign up / My Account, JSON/CSV backup & restore, and garden analysis report
 """
 
 import calendar
 from datetime import date, timedelta
+import hashlib
 import json
 import sqlite3
 from typing import Dict, List, Optional
 import matplotlib.pyplot as plt
+import pandas as pd
 import streamlit as st
 
 from compost_engine import MATERIALS, analyze_mix, simulate_compost_21d
@@ -31,7 +36,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# ==================== CHIC BOTANICAL THEME (#A3B18A, #606C38, #344E41, #76543B, #F8F7F0, #292D27) ====================
+# ==================== BOTANICAL THEME (#A3B18A, #606C38, #344E41, #76543B, #F8F7F0, #292D27) ====================
 st.markdown(
     """
     <style>
@@ -61,7 +66,7 @@ st.markdown(
         color: var(--ink) !important;
     }
 
-    h1, h2, h3 {
+    h1, h2, h3, h4 {
         font-family: 'Fraunces', Georgia, serif !important;
         color: var(--forest) !important;
         font-weight: 700 !important;
@@ -91,6 +96,24 @@ st.markdown(
         border-radius: 16px;
         padding: 15px 18px;
         margin-bottom: 12px;
+    }
+
+    .tt-day-box {
+        background-color: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 10px 8px;
+        margin-bottom: 8px;
+        text-align: center;
+    }
+
+    .tt-day-box-turn {
+        background-color: var(--sage-tint);
+        border: 1.5px solid var(--forest);
+        border-radius: 12px;
+        padding: 10px 8px;
+        margin-bottom: 8px;
+        text-align: center;
     }
 
     .stButton > button {
@@ -134,7 +157,19 @@ MATERIAL_LABELS: Dict[str, str] = {
     "Soil": "Soil",
 }
 
+EVENT_CATEGORIES: List[str] = [
+    "Plant care",
+    "Plant problem",
+    "Didn't water plants",
+    "Compost",
+    "Custom note / task",
+]
+
 DB_FILE = "terratwin.db"
+
+
+def _hash_pass(pw: str) -> str:
+    return hashlib.sha256(pw.encode("utf-8")).hexdigest()
 
 
 # ==================== SQLITE PERSISTENCE ====================
@@ -143,10 +178,22 @@ def _init_db() -> None:
         with sqlite3.connect(DB_FILE) as conn:
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS users (
+                    username TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    garden_spot TEXT DEFAULT 'Terrace & Balcony',
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS garden_plants (
                     plant_id TEXT PRIMARY KEY,
                     planted_on TEXT NOT NULL,
-                    note TEXT DEFAULT ''
+                    note TEXT DEFAULT '',
+                    status TEXT DEFAULT 'Growing'
                 )
                 """
             )
@@ -167,7 +214,8 @@ def _init_db() -> None:
                     plant_id TEXT DEFAULT 'custom',
                     title TEXT NOT NULL,
                     detail TEXT DEFAULT '',
-                    tag TEXT DEFAULT 'Reminder'
+                    category TEXT DEFAULT 'Custom note / task',
+                    time_slot TEXT DEFAULT 'Morning'
                 )
                 """
             )
@@ -191,6 +239,13 @@ def _init_db() -> None:
                 )
                 """
             )
+            # Ensure default guest/demo account exists
+            existing = conn.execute("SELECT username FROM users WHERE username = 'ria_gardener'").fetchone()
+            if not existing:
+                conn.execute(
+                    "INSERT INTO users (username, display_name, garden_spot, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                    ("ria_gardener", "Ria", "Terrace & Balcony", _hash_pass("terratwin123"), date.today().isoformat()),
+                )
     except sqlite3.Error:
         pass
 
@@ -201,8 +256,8 @@ def _save_garden_plants(plants_list: List[Dict]) -> None:
             conn.execute("DELETE FROM garden_plants")
             for item in plants_list:
                 conn.execute(
-                    "INSERT OR REPLACE INTO garden_plants (plant_id, planted_on, note) VALUES (?, ?, ?)",
-                    (item["plant_id"], item["planted_on"], item.get("note", "")),
+                    "INSERT OR REPLACE INTO garden_plants (plant_id, planted_on, note, status) VALUES (?, ?, ?, ?)",
+                    (item["plant_id"], item["planted_on"], item.get("note", ""), item.get("status", "Growing")),
                 )
     except sqlite3.Error:
         pass
@@ -224,14 +279,15 @@ def _add_reminder_db(rem: Dict) -> None:
     try:
         with sqlite3.connect(DB_FILE) as conn:
             conn.execute(
-                "INSERT INTO reminders (rem_date, plant_label, plant_id, title, detail, tag) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO reminders (rem_date, plant_label, plant_id, title, detail, category, time_slot) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     rem["date"],
                     rem["plant_label"],
                     rem.get("plant_id", "custom"),
                     rem["title"],
                     rem.get("detail", ""),
-                    rem.get("tag", "Reminder"),
+                    rem.get("category", "Custom note / task"),
+                    rem.get("time_slot", "Morning"),
                 ),
             )
     except sqlite3.Error:
@@ -274,24 +330,39 @@ def _load_initial_state() -> None:
 
     if "main_section" not in st.session_state:
         st.session_state.main_section = "Today"
+    if "show_account_panel" not in st.session_state:
+        st.session_state.show_account_panel = False
+    if "current_user" not in st.session_state:
+        st.session_state.current_user = {
+            "username": "ria_gardener",
+            "display_name": "Ria",
+            "garden_spot": "Terrace & Balcony",
+        }
     if "selected_day" not in st.session_state:
         st.session_state.selected_day = date.today()
     if "cal_plant_filter" not in st.session_state:
         st.session_state.cal_plant_filter = "All plants"
+    if "cal_cat_filter" not in st.session_state:
+        st.session_state.cal_cat_filter = "All categories"
+    if "checklist_view" not in st.session_state:
+        st.session_state.checklist_view = "Active"
 
     if "garden_plants" not in st.session_state:
         loaded_plants = []
         try:
             with sqlite3.connect(DB_FILE) as conn:
-                rows = conn.execute("SELECT plant_id, planted_on, note FROM garden_plants").fetchall()
-                loaded_plants = [{"plant_id": r[0], "planted_on": r[1], "note": r[2]} for r in rows]
+                rows = conn.execute("SELECT plant_id, planted_on, note, status FROM garden_plants").fetchall()
+                loaded_plants = [
+                    {"plant_id": r[0], "planted_on": r[1], "note": r[2], "status": r[3] or "Growing"}
+                    for r in rows
+                ]
         except sqlite3.Error:
             loaded_plants = []
 
         if not loaded_plants:
             loaded_plants = [
-                {"plant_id": "tomato", "planted_on": date.today().isoformat(), "note": "Terrace grow bag"},
-                {"plant_id": "marigold", "planted_on": date.today().isoformat(), "note": "Sunny spot"},
+                {"plant_id": "tomato", "planted_on": date.today().isoformat(), "note": "Terrace grow bag", "status": "Growing"},
+                {"plant_id": "marigold", "planted_on": date.today().isoformat(), "note": "Sunny spot", "status": "Growing"},
             ]
             _save_garden_plants(loaded_plants)
         st.session_state.garden_plants = loaded_plants
@@ -310,8 +381,8 @@ def _load_initial_state() -> None:
         rems: List[Dict] = []
         try:
             with sqlite3.connect(DB_FILE) as conn:
-                for _, d_str, p_lbl, p_id, title, detail, tag in conn.execute(
-                    "SELECT id, rem_date, plant_label, plant_id, title, detail, tag FROM reminders ORDER BY id ASC"
+                for _, d_str, p_lbl, p_id, title, detail, cat, slot in conn.execute(
+                    "SELECT id, rem_date, plant_label, plant_id, title, detail, category, time_slot FROM reminders ORDER BY id ASC"
                 ).fetchall():
                     rems.append(
                         {
@@ -320,7 +391,8 @@ def _load_initial_state() -> None:
                             "plant_id": p_id,
                             "title": title,
                             "detail": detail,
-                            "tag": tag,
+                            "category": cat or "Custom note / task",
+                            "time_slot": slot or "Morning",
                         }
                     )
         except sqlite3.Error:
@@ -360,7 +432,7 @@ def _load_initial_state() -> None:
         try:
             with sqlite3.connect(DB_FILE) as conn:
                 for d_str, p_lbl, out_txt in conn.execute(
-                    "SELECT log_date, plant_label, outcome FROM doctor_outcomes ORDER BY id DESC LIMIT 10"
+                    "SELECT log_date, plant_label, outcome FROM doctor_outcomes ORDER BY id DESC LIMIT 15"
                 ).fetchall():
                     outs.append({"date": d_str, "plant": p_lbl, "status": out_txt})
         except sqlite3.Error:
@@ -389,8 +461,9 @@ def _tasks_for_plant_on_date(plant: Dict, planted_on: date, target_day: date) ->
             "plant_name": pname,
             "emoji": plant["emoji"],
             "day_num": age_days,
+            "category": "Plant care",
             "stage": stage["label"],
-            "title": f"{pname} — Check if topsoil needs water (do not water blindly)",
+            "title": f"{pname} — Check if topsoil needs water (avoid automatic daily watering)",
             "detail": (
                 f"Feel 2–3 cm into the soil first. {plant['while_growing']['watering']} "
                 "Dryness can come from strong afternoon sun, wind, a small pot, water retention, or root issues."
@@ -402,6 +475,7 @@ def _tasks_for_plant_on_date(plant: Dict, planted_on: date, target_day: date) ->
             "plant_name": pname,
             "emoji": plant["emoji"],
             "day_num": age_days,
+            "category": "Plant care",
             "stage": stage["label"],
             "title": f"{pname} — Inspect leaves, stems & sun/wind conditions",
             "detail": (
@@ -415,6 +489,7 @@ def _tasks_for_plant_on_date(plant: Dict, planted_on: date, target_day: date) ->
             "plant_name": pname,
             "emoji": plant["emoji"],
             "day_num": age_days,
+            "category": "Plant care",
             "stage": stage["label"],
             "title": f"{pname} — {stage['label']}: {stage['short_goal']}",
             "detail": f"Stage care: {stage['focus']} Feeding note: {stage['feeding']}",
@@ -429,6 +504,7 @@ def _tasks_for_plant_on_date(plant: Dict, planted_on: date, target_day: date) ->
                 "plant_name": pname,
                 "emoji": plant["emoji"],
                 "day_num": age_days,
+                "category": "Plant care",
                 "stage": stage["label"],
                 "title": f"{pname} — Weekly growth & support check",
                 "detail": f"Check support/staking and tidy spent or damaged parts ({plant['after_growth']['care_storage']}).",
@@ -438,7 +514,11 @@ def _tasks_for_plant_on_date(plant: Dict, planted_on: date, target_day: date) ->
     return tasks
 
 
-def _all_tasks_on_date(target_day: date, plant_filter: str = "All plants") -> List[Dict]:
+def _all_tasks_on_date(
+    target_day: date,
+    plant_filter: str = "All plants",
+    cat_filter: str = "All categories",
+) -> List[Dict]:
     plant_map = {p["id"]: p for p in PLANTS_DB}
     items: List[Dict] = []
 
@@ -449,12 +529,19 @@ def _all_tasks_on_date(target_day: date, plant_filter: str = "All plants") -> Li
         label_str = f"{pl['emoji']} {pl['name']}"
         if plant_filter != "All plants" and label_str != plant_filter:
             continue
-        items.extend(_tasks_for_plant_on_date(pl, date.fromisoformat(entry["planted_on"]), target_day))
+        for t in _tasks_for_plant_on_date(pl, date.fromisoformat(entry["planted_on"]), target_day):
+            if cat_filter != "All categories" and t["category"] != cat_filter:
+                continue
+            items.append(t)
 
     for idx, rem in enumerate(st.session_state.custom_reminders):
         if rem["date"] == target_day.isoformat():
             if plant_filter != "All plants" and rem["plant_label"] != plant_filter:
                 continue
+            rem_cat = rem.get("category", "Custom note / task")
+            if cat_filter != "All categories" and rem_cat != cat_filter:
+                continue
+            slot = rem.get("time_slot", "Morning")
             items.append(
                 {
                     "key": f"{target_day.isoformat()}|rem|{idx}",
@@ -462,7 +549,8 @@ def _all_tasks_on_date(target_day: date, plant_filter: str = "All plants") -> Li
                     "plant_name": rem["plant_label"],
                     "emoji": "📌",
                     "day_num": 0,
-                    "stage": rem.get("tag", "Reminder"),
+                    "category": rem_cat,
+                    "stage": f"{rem_cat} · {slot}",
                     "title": f"{rem['plant_label']} — {rem['title']}",
                     "detail": rem.get("detail", ""),
                 }
@@ -471,13 +559,79 @@ def _all_tasks_on_date(target_day: date, plant_filter: str = "All plants") -> Li
     return items
 
 
-def _render_calendar_grid(focus_day: date) -> None:
+def _add_full_growth_cycle_to_calendar(plant: Dict, planted_on: date, note: str = "") -> int:
+    """Adds plant-specific growth milestones and weekly care checks through maturity into the calendar."""
+    stages = get_plant_growth_stages(plant)
+    added = 0
+    plant_lbl = f"{plant['emoji']} {plant['name']}"
+
+    # Add stage milestones across the plant's timeline
+    day_cursor = 1
+    for stg in stages:
+        target_d = planted_on + timedelta(days=day_cursor - 1)
+        _add_reminder_db(
+            {
+                "date": target_d.isoformat(),
+                "plant_label": plant_lbl,
+                "plant_id": plant["id"],
+                "title": f"Start {stg['label']} ({stg['short_goal']})",
+                "detail": f"{stg['focus']} Feeding: {stg['feeding']}{' · Note: ' + note if note else ''}",
+                "category": "Plant care",
+                "time_slot": "Morning",
+            }
+        )
+        added += 1
+        next_max = min(stg["max_day"], 120)
+        day_cursor = max(day_cursor + 7, next_max + 1)
+
+    # Also add weekly care checkpoints for the first 8 weeks (or up to maturity cap)
+    for wk in range(1, 9):
+        wk_day = wk * 7
+        target_wk = planted_on + timedelta(days=wk_day)
+        cur_stg = get_current_stage_for_plant(plant, wk_day + 1)
+        _add_reminder_db(
+            {
+                "date": target_wk.isoformat(),
+                "plant_label": plant_lbl,
+                "plant_id": plant["id"],
+                "title": f"Week {wk} check ({cur_stg['short_goal']})",
+                "detail": f"Check topsoil moisture 2–3 cm deep, sun/wind exposure, and pests. {plant['while_growing']['watering']}",
+                "category": "Plant care",
+                "time_slot": "Morning",
+            }
+        )
+        added += 1
+
+    return added
+
+
+def _render_daylio_google_calendar(focus_day: date) -> None:
+    """Daylio / Google-style monthly calendar with task counters, navigation, and quick selection."""
     year, month = focus_day.year, focus_day.month
-    st.markdown(f"### {calendar.month_name[month]} {year}")
+    nav_l, nav_mid, nav_r = st.columns([1.2, 2.6, 1.2])
+    with nav_l:
+        if st.button("◀ Prev month", key="cal_prev_m", use_container_width=True):
+            first_this = date(year, month, 1)
+            st.session_state.selected_day = first_this - timedelta(days=1)
+            st.rerun()
+    with nav_mid:
+        st.markdown(
+            f"<div style='text-align:center; font-family:\"Fraunces\",serif; font-size:1.25rem; font-weight:700; color:#344E41;'>{calendar.month_name[month]} {year}</div>",
+            unsafe_allow_html=True,
+        )
+    with nav_r:
+        if st.button("Next month ▶", key="cal_next_m", use_container_width=True):
+            last_day_num = calendar.monthrange(year, month)[1]
+            st.session_state.selected_day = date(year, month, last_day_num) + timedelta(days=1)
+            st.rerun()
+
     cols_h = st.columns(7)
-    for col, day_h in zip(cols_h, ["M", "T", "W", "T", "F", "S", "S"]):
+    for col, day_h in zip(cols_h, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]):
         with col:
-            st.markdown(f"<div style='text-align:center; font-weight:700; color:#76543B;'>{day_h}</div>", unsafe_allow_html=True)
+            st.markdown(
+                f"<div style='text-align:center; font-size:0.8rem; font-weight:700; color:#76543B; padding-bottom:4px;'>{day_h}</div>",
+                unsafe_allow_html=True,
+            )
 
     cal = calendar.Calendar(firstweekday=0)
     for week in cal.monthdayscalendar(year, month):
@@ -488,20 +642,211 @@ def _render_calendar_grid(focus_day: date) -> None:
                     st.write("")
                 else:
                     d_obj = date(year, month, d_num)
-                    has_ev = len(_all_tasks_on_date(d_obj, st.session_state.cal_plant_filter)) > 0
-                    marker = " ●" if has_ev else ""
-                    is_selected = d_obj == st.session_state.selected_day
+                    ev_list = _all_tasks_on_date(d_obj, st.session_state.cal_plant_filter, st.session_state.cal_cat_filter)
+                    cnt = len(ev_list)
+                    done_c = sum(1 for x in ev_list if st.session_state.task_completions.get(x["key"], False))
+                    badge = f" · {done_c}/{cnt}" if cnt > 0 else ""
+                    is_sel = d_obj == st.session_state.selected_day
                     if st.button(
-                        f"{d_num}{marker}",
-                        key=f"cal_btn_{d_obj.isoformat()}",
+                        f"{d_num}{badge}",
+                        key=f"cal_cell_{d_obj.isoformat()}",
                         use_container_width=True,
-                        type="primary" if is_selected else "secondary",
+                        type="primary" if is_sel else "secondary",
                     ):
                         st.session_state.selected_day = d_obj
                         st.rerun()
 
 
-# ==================== HEADER & FOUR MAIN SECTIONS ====================
+def _build_backup_payload() -> Dict:
+    return {
+        "app": "TerraTwin",
+        "exported_on": date.today().isoformat(),
+        "account": st.session_state.current_user,
+        "garden_plants": st.session_state.garden_plants,
+        "task_completions": st.session_state.task_completions,
+        "custom_reminders": st.session_state.custom_reminders,
+        "compost": {
+            "weights": st.session_state.analysed_weights,
+            "day3_temp": st.session_state.day3_temp,
+            "day7_temp": st.session_state.day7_temp,
+        },
+        "doctor_outcomes": st.session_state.pd_outcomes,
+    }
+
+
+def _render_account_and_insights_panel() -> None:
+    """Sign in / Sign up / My Account, JSON/CSV Backup & Restore, and Garden Analysis Report."""
+    st.markdown("---")
+    st.markdown("## My Account, Backup & Garden Report")
+
+    u = st.session_state.current_user
+    st.markdown(
+        f"""
+        <div class="tt-card-sage">
+          <b>Signed in as:</b> {u['display_name']} (<code>{u['username']}</code>) ·
+          <b>Garden spot:</b> {u['garden_spot']}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    tab_acc, tab_rep, tab_bak = st.tabs(["🔐 Sign In / My Account", "📊 Analyzed Garden Report", "💾 Backup & Restore"])
+
+    with tab_acc:
+        mode = st.radio("Account action", ["My Account profile", "Sign In", "Create Account"], horizontal=True, key="acc_mode_r")
+        if mode == "My Account profile":
+            new_disp = st.text_input("Display name", value=u["display_name"], key="acc_disp_in")
+            new_spot = st.text_input("Garden spot", value=u["garden_spot"], key="acc_spot_in")
+            if st.button("Update My Account", type="primary"):
+                st.session_state.current_user["display_name"] = new_disp.strip() or u["display_name"]
+                st.session_state.current_user["garden_spot"] = new_spot.strip() or u["garden_spot"]
+                try:
+                    with sqlite3.connect(DB_FILE) as conn:
+                        conn.execute(
+                            "UPDATE users SET display_name=?, garden_spot=? WHERE username=?",
+                            (st.session_state.current_user["display_name"], st.session_state.current_user["garden_spot"], u["username"]),
+                        )
+                except sqlite3.Error:
+                    pass
+                st.success("Profile updated.")
+        elif mode == "Sign In":
+            in_user = st.text_input("Username", value="ria_gardener", key="signin_user")
+            in_pass = st.text_input("Password", type="password", key="signin_pass")
+            if st.button("Log In", type="primary"):
+                try:
+                    with sqlite3.connect(DB_FILE) as conn:
+                        row = conn.execute(
+                            "SELECT username, display_name, garden_spot, password_hash FROM users WHERE username=?",
+                            (in_user.strip(),),
+                        ).fetchone()
+                    if row and row[3] == _hash_pass(in_pass):
+                        st.session_state.current_user = {"username": row[0], "display_name": row[1], "garden_spot": row[2]}
+                        st.success(f"Welcome back, {row[1]}!")
+                        st.rerun()
+                    else:
+                        st.error("Check username or password (default demo: ria_gardener / terratwin123).")
+                except sqlite3.Error:
+                    st.warning("Could not read user table.")
+        else:
+            su_user = st.text_input("Choose username", key="signup_user")
+            su_name = st.text_input("Your name", key="signup_name")
+            su_spot = st.text_input("Garden spot (e.g., Terrace, Balcony)", value="Terrace", key="signup_spot")
+            su_pass = st.text_input("Create password", type="password", key="signup_pass")
+            if st.button("Sign Up", type="primary"):
+                if su_user.strip() and su_name.strip() and su_pass:
+                    try:
+                        with sqlite3.connect(DB_FILE) as conn:
+                            conn.execute(
+                                "INSERT OR REPLACE INTO users (username, display_name, garden_spot, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                                (su_user.strip(), su_name.strip(), su_spot.strip() or "Home Garden", _hash_pass(su_pass), date.today().isoformat()),
+                            )
+                        st.session_state.current_user = {
+                            "username": su_user.strip(),
+                            "display_name": su_name.strip(),
+                            "garden_spot": su_spot.strip() or "Home Garden",
+                        }
+                        st.success("Account created and signed in!")
+                        st.rerun()
+                    except sqlite3.Error:
+                        st.warning("Could not create account.")
+                else:
+                    st.warning("Please fill username, name, and password.")
+
+    with tab_rep:
+        plant_map = {p["id"]: p for p in PLANTS_DB}
+        tracked = st.session_state.garden_plants
+        growing_list = [g for g in tracked if g.get("status", "Growing") == "Growing"]
+        ruined_list = [g for g in tracked if g.get("status") == "Ruined / Struggled"]
+        harvested_list = [g for g in tracked if g.get("status") == "Harvested / Grown"]
+
+        done_tasks_total = sum(1 for v in st.session_state.task_completions.values() if v)
+        total_recorded_tasks = len(st.session_state.task_completions)
+        missed_water_events = sum(1 for r in st.session_state.custom_reminders if r.get("category") == "Didn't water plants")
+        problem_events = sum(1 for r in st.session_state.custom_reminders if r.get("category") == "Plant problem")
+
+        data_points = len(tracked) + total_recorded_tasks + len(st.session_state.custom_reminders) + len(st.session_state.pd_outcomes)
+        maturity_msg = (
+            "Rich dataset logged — your home-gardening analysis reflects ongoing patterns across plants, tasks, and reminders."
+            if data_points >= 10
+            else "Early snapshot — log more daily checkmarks, plants, compost entries, or calendar notes to deepen trend accuracy."
+        )
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Tracked Plants", len(tracked))
+        m2.metric("Growing Now", len(growing_list))
+        m3.metric("Grown / Harvested", len(harvested_list))
+        m4.metric("Ruined / Struggled", len(ruined_list))
+
+        growing_names = ", ".join(f"{plant_map[g['plant_id']]['emoji']} {plant_map[g['plant_id']]['name']}" for g in growing_list if g["plant_id"] in plant_map) or "None"
+        ruined_names = ", ".join(f"{plant_map[g['plant_id']]['emoji']} {plant_map[g['plant_id']]['name']}" for g in ruined_list if g["plant_id"] in plant_map) or "None"
+        grown_names = ", ".join(f"{plant_map[g['plant_id']]['emoji']} {plant_map[g['plant_id']]['name']}" for g in harvested_list if g["plant_id"] in plant_map) or "None"
+
+        st.markdown(
+            f"""
+            <div class="tt-card">
+              <b>Garden Analysis Summary</b>
+              <div style="font-size:0.88rem; color:#76543B; margin-top:2px;">{maturity_msg}</div>
+              <ul style="margin:8px 0 0 0; padding-left:18px; font-size:0.92rem;">
+                <li><b>Currently growing:</b> {growing_names}</li>
+                <li><b>Harvested / grown well:</b> {grown_names}</li>
+                <li><b>Ruined / struggled:</b> {ruined_names}</li>
+                <li><b>Completed checklist items:</b> {done_tasks_total} checked</li>
+                <li><b>Calendar logs:</b> {problem_events} plant-problem notes · {missed_water_events} "didn't water plants" logs</li>
+              </ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    with tab_bak:
+        payload = _build_backup_payload()
+        st.download_button(
+            "Download JSON Backup",
+            data=json.dumps(payload, indent=2),
+            file_name=f"terratwin_backup_{date.today().isoformat()}.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+
+        if st.session_state.custom_reminders or st.session_state.garden_plants:
+            rem_df = pd.DataFrame(st.session_state.custom_reminders or [{"date": "", "category": "", "plant_label": "", "title": ""}])
+            st.download_button(
+                "Download Calendar Events CSV",
+                data=rem_df.to_csv(index=False),
+                file_name=f"terratwin_calendar_{date.today().isoformat()}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+
+        up_bak = st.file_uploader("Restore from JSON backup", type=["json"], key="restore_json_up")
+        if up_bak is not None and st.button("Restore Backup Data", type="primary"):
+            try:
+                data = json.loads(up_bak.getvalue().decode("utf-8"))
+                if isinstance(data.get("garden_plants"), list):
+                    st.session_state.garden_plants = data["garden_plants"]
+                    _save_garden_plants(st.session_state.garden_plants)
+                if isinstance(data.get("task_completions"), dict):
+                    st.session_state.task_completions = {str(k): bool(v) for k, v in data["task_completions"].items()}
+                    for k, v in st.session_state.task_completions.items():
+                        _save_task_completion(k, v)
+                if isinstance(data.get("custom_reminders"), list):
+                    st.session_state.custom_reminders = data["custom_reminders"]
+                if isinstance(data.get("compost"), dict):
+                    st.session_state.analysed_weights = data["compost"].get("weights", st.session_state.analysed_weights)
+                    st.session_state.waste_weights = dict(st.session_state.analysed_weights)
+                    st.session_state.day3_temp = float(data["compost"].get("day3_temp", 0.0))
+                    st.session_state.day7_temp = float(data["compost"].get("day7_temp", 0.0))
+                    _save_compost_db(st.session_state.analysed_weights, st.session_state.day3_temp, st.session_state.day7_temp)
+                st.success("Backup restored!")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Could not restore backup: {exc}")
+
+
+_load_initial_state()
+
+
+# ==================== TOP HEADER & FOUR MAIN SECTIONS ====================
 st.markdown(
     """
     <div class="tt-card-sage" style="display:flex; justify-content:space-between; align-items:center;">
@@ -521,7 +866,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-nav_cols = st.columns(4)
+nav_cols = st.columns(5)
 for col, (s_key, s_label) in zip(
     nav_cols,
     [
@@ -529,6 +874,7 @@ for col, (s_key, s_label) in zip(
         ("Compost", "♻️ Compost"),
         ("My Plants", "🪴 My Plants"),
         ("Plant Doctor", "🩺 Plant Doctor"),
+        ("Account", "👤 Account"),
     ],
 ):
     with col:
@@ -544,7 +890,7 @@ for col, (s_key, s_label) in zip(
 section = st.session_state.main_section
 
 
-# ==================== 1. TODAY: CHECKLIST & CALENDAR ====================
+# ==================== 1. TODAY: CHECKLIST, COMPLETE CHECKLIST & CALENDAR ====================
 if section == "Today":
     st.markdown("## Today")
     st.caption(f"A little care, every day · {date.today().strftime('%A, %d %B %Y')}")
@@ -555,31 +901,61 @@ if section == "Today":
     total_count = len(day_tasks)
     progress_pct = int((done_count / total_count) * 100) if total_count else 0
 
-    st.markdown(f"### Today's care · {sel_day.strftime('%d %b %Y')}")
+    st.markdown(f"### Care checklist · {sel_day.strftime('%d %b %Y')}")
     st.progress(progress_pct / 100.0, text=f"{done_count} of {total_count} completed ({progress_pct}%)")
 
-    if not day_tasks:
-        st.markdown(
-            '<div class="tt-card">No tasks scheduled for this date yet. Add plants in <b>My Plants</b> or add a custom reminder below.</div>',
-            unsafe_allow_html=True,
-        )
-    else:
-        for t in day_tasks:
-            was_done = bool(st.session_state.task_completions.get(t["key"], False))
+    view_mode = st.radio(
+        "Checklist view",
+        ["Active checklist", "Complete checklist (all tasks & completed items)"],
+        horizontal=True,
+        key="today_chk_view",
+    )
+
+    if view_mode == "Active checklist":
+        if not day_tasks:
             st.markdown(
-                f"""
-                <div class="tt-card">
-                  <div style="font-weight:700; color:#344E41;">{t['emoji']} {t['title']}</div>
-                  <div style="font-size:0.8rem; color:#76543B; margin-top:2px;">{t['stage']}</div>
-                  <div style="margin-top:6px; font-size:0.92rem;">{t['detail']}</div>
-                </div>
-                """,
+                '<div class="tt-card">No tasks scheduled for this date yet. Add plants in <b>My Plants</b> or add an event on the calendar below.</div>',
                 unsafe_allow_html=True,
             )
-            new_done = st.checkbox("Mark task completed", value=was_done, key=f"chk_{t['key']}")
+        else:
+            for t in day_tasks:
+                was_done = bool(st.session_state.task_completions.get(t["key"], False))
+                st.markdown(
+                    f"""
+                    <div class="tt-card">
+                      <div style="font-weight:700; color:#344E41;">{t['emoji']} {t['title']}</div>
+                      <div style="font-size:0.8rem; color:#76543B; margin-top:2px;">{t['stage']} · {t['category']}</div>
+                      <div style="margin-top:6px; font-size:0.92rem;">{t['detail']}</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                new_done = st.checkbox("Completed", value=was_done, key=f"chk_{t['key']}")
+                if new_done != was_done:
+                    st.session_state.task_completions[t["key"]] = new_done
+                    _save_task_completion(t["key"], new_done)
+    else:
+        # Complete checklist across today's tasks + all completed/scheduled items
+        st.markdown("#### Complete Checklist")
+        if not day_tasks:
+            st.caption("No tasks for this selected date.")
+        for t in day_tasks:
+            was_done = bool(st.session_state.task_completions.get(t["key"], False))
+            status_tag = "✅ Done" if was_done else "⬜ Pending"
+            new_done = st.checkbox(
+                f"[{status_tag}] {t['emoji']} {t['title']} ({t['category']})",
+                value=was_done,
+                key=f"full_chk_{t['key']}",
+            )
             if new_done != was_done:
                 st.session_state.task_completions[t["key"]] = new_done
                 _save_task_completion(t["key"], new_done)
+                st.rerun()
+
+        completed_keys = [k for k, v in st.session_state.task_completions.items() if v]
+        st.markdown(f"**Total completed tasks across dates:** {len(completed_keys)}")
+        for ck in reversed(completed_keys[-12:]):
+            st.caption(f"✓ {ck}")
 
     if total_count > 0 and st.button("Reset checklist for this day"):
         for t in day_tasks:
@@ -589,6 +965,8 @@ if section == "Today":
 
     st.markdown("---")
     st.markdown("## My Garden Calendar")
+
+    f_col1, f_col2 = st.columns(2)
     plant_filter_list = ["All plants"] + [
         f"{p['emoji']} {p['name']}"
         for p in PLANTS_DB
@@ -596,44 +974,73 @@ if section == "Today":
     ]
     if st.session_state.cal_plant_filter not in plant_filter_list:
         st.session_state.cal_plant_filter = "All plants"
-    st.session_state.cal_plant_filter = st.selectbox(
-        "Filter calendar by plant",
-        plant_filter_list,
-        index=plant_filter_list.index(st.session_state.cal_plant_filter),
-    )
+    with f_col1:
+        st.session_state.cal_plant_filter = st.selectbox(
+            "Filter by plant",
+            plant_filter_list,
+            index=plant_filter_list.index(st.session_state.cal_plant_filter),
+        )
+    cat_filter_list = ["All categories"] + EVENT_CATEGORIES
+    with f_col2:
+        st.session_state.cal_cat_filter = st.selectbox(
+            "Filter by category",
+            cat_filter_list,
+            index=cat_filter_list.index(st.session_state.cal_cat_filter),
+        )
 
-    _render_calendar_grid(sel_day)
+    _render_daylio_google_calendar(sel_day)
 
-    filtered_day_tasks = _all_tasks_on_date(sel_day, st.session_state.cal_plant_filter)
-    st.markdown(f"#### Scheduled items on {sel_day.strftime('%d %b %Y')}")
+    filtered_day_tasks = _all_tasks_on_date(sel_day, st.session_state.cal_plant_filter, st.session_state.cal_cat_filter)
+    st.markdown(f"#### Events & tasks on {sel_day.strftime('%d %b %Y')}")
     if not filtered_day_tasks:
-        st.caption("No scheduled tasks or reminders on this date.")
+        st.caption("No events or tasks on this date for the selected filters.")
     else:
         for ft in filtered_day_tasks:
-            st.markdown(f"- **{ft['emoji']} {ft['title']}** — {ft['detail']}")
+            st.markdown(
+                f"""
+                <div class="tt-card">
+                  <div style="font-weight:700; color:#344E41;">{ft['emoji']} {ft['title']}</div>
+                  <div style="font-size:0.8rem; color:#76543B;">Category: <b>{ft['category']}</b> · {ft['stage']}</div>
+                  <div style="font-size:0.9rem; margin-top:4px;">{ft['detail']}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
-    with st.expander("➕ Add custom reminder or note on calendar", expanded=False):
-        rem_plant = st.selectbox("Plant or topic", ["General Garden"] + [f"{p['emoji']} {p['name']}" for p in PLANTS_DB])
-        rem_date = st.date_input("Reminder date", value=sel_day, key="rem_date_input")
-        rem_title = st.text_input("Reminder title", placeholder="e.g., Check terrace afternoon shade")
-        rem_note = st.text_input("Note", placeholder="Optional details")
-        if st.button("Add to Calendar", type="primary"):
-            if rem_title.strip():
+    # Google Calendar–style event / reminder creator
+    st.markdown("#### Add Calendar Event, Log, or Custom Task")
+    with st.container():
+        st.markdown("<div class='tt-card-brown'><b>New Calendar Entry</b></div>", unsafe_allow_html=True)
+        ev_title = st.text_input("Event / task title", placeholder="e.g., Afternoon terrace sun scorch / Didn't water pots / Compost turn")
+        e_c1, e_c2 = st.columns(2)
+        with e_c1:
+            ev_cat = st.selectbox("Category", EVENT_CATEGORIES, key="gcal_cat")
+            ev_date = st.date_input("Date", value=sel_day, key="gcal_date")
+        with e_c2:
+            ev_plant = st.selectbox("Related plant", ["General Garden"] + [f"{p['emoji']} {p['name']}" for p in PLANTS_DB], key="gcal_plant")
+            ev_slot = st.selectbox("Time of day", ["Morning", "Afternoon", "Evening", "All day"], key="gcal_slot")
+        ev_detail = st.text_area("Notes / details", placeholder="Add observations, what happened, or what to do next...", height=75)
+        if st.button("Save Event to Calendar", type="primary", use_container_width=True):
+            if ev_title.strip():
                 _add_reminder_db(
                     {
-                        "date": rem_date.isoformat(),
-                        "plant_label": rem_plant,
+                        "date": ev_date.isoformat(),
+                        "plant_label": ev_plant,
                         "plant_id": "custom",
-                        "title": rem_title.strip(),
-                        "detail": rem_note.strip() or "Custom garden note.",
-                        "tag": "Custom Reminder",
+                        "title": ev_title.strip(),
+                        "detail": ev_detail.strip() or f"{ev_cat} entry.",
+                        "category": ev_cat,
+                        "time_slot": ev_slot,
                     }
                 )
-                st.success("Saved reminder to calendar.")
+                st.session_state.selected_day = ev_date
+                st.success(f"Added '{ev_title.strip()}' under {ev_cat}.")
                 st.rerun()
+            else:
+                st.warning("Please enter an event or task title.")
 
 
-# ==================== 2. COMPOST: WASTE ENTRY, PIE CHART, TEMP CHECK & 21-DAY SIMULATION ====================
+# ==================== 2. COMPOST: WASTE ENTRY, PIE CHART, TEMP CHECK & 21-DAY BOX TIMELINE ====================
 elif section == "Compost":
     st.markdown("## Compost")
     st.markdown("### Your compost mix")
@@ -752,18 +1159,37 @@ elif section == "Compost":
             unsafe_allow_html=True,
         )
 
-    with st.expander("21-day timeline (Turned pile)", expanded=False):
-        for idx_d, day_val in enumerate(sim_turned.days):
-            turn_note = " · Turn pile today" if int(day_val) in sim_turned.turning_days else ""
-            st.markdown(
-                f"- **Day {int(day_val)}**: ~{sim_turned.core_temp_c[idx_d]:.0f} °C centre · {sim_turned.min_oxygen_pct[idx_d]:.0f}% lowest air{turn_note}"
-            )
+    # 21-day timeline in calendar-like boxes
+    st.markdown("### 21-day timeline (Turned pile)")
+    st.caption("Each box shows the day, estimated centre temperature, lowest air %, and suggested turning days.")
+    for row_start in range(0, 21, 7):
+        box_cols = st.columns(7)
+        for offset in range(7):
+            idx_d = row_start + offset
+            day_val = int(sim_turned.days[idx_d])
+            temp_val = sim_turned.core_temp_c[idx_d]
+            o2_val = sim_turned.min_oxygen_pct[idx_d]
+            is_turn = day_val in sim_turned.turning_days
+            box_cls = "tt-day-box-turn" if is_turn else "tt-day-box"
+            turn_tag = "<div style='font-size:0.72rem; font-weight:700; color:#344E41; margin-top:3px;'>🔄 Turn</div>" if is_turn else ""
+            with box_cols[offset]:
+                st.markdown(
+                    f"""
+                    <div class="{box_cls}">
+                      <div style="font-size:0.75rem; font-weight:700; color:#76543B;">Day {day_val}</div>
+                      <div style="font-size:0.95rem; font-weight:700; color:#292D27;">{temp_val:.0f}°C</div>
+                      <div style="font-size:0.72rem; color:#292D27;">{o2_val:.0f}% air</div>
+                      {turn_tag}
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
 
-# ==================== 3. MY PLANTS: ADD/REMOVE, PLANT-SPECIFIC STAGES & NOTES ====================
+# ==================== 3. MY PLANTS: ADD/REMOVE, FULL GROWTH CALENDAR & STAGES ====================
 elif section == "My Plants":
     st.markdown("## My Plants")
-    st.caption("Each plant uses its own growth timeline, care needs, and maturity estimate.")
+    st.caption("Each plant uses its own growth timeline, maturity window, and full-cycle calendar checklist.")
 
     plant_lookup = {p["id"]: p for p in PLANTS_DB}
     labels_all = [f"{p['emoji']} {p['name']} ({p['category']} · {p['days_to_ready']})" for p in PLANTS_DB]
@@ -773,16 +1199,23 @@ elif section == "My Plants":
     new_plant_lbl = st.selectbox("Choose from 50 plants", labels_all)
     new_plant_dt = st.date_input("Planting / start date", value=date.today(), key="mp_start_dt")
     new_plant_note = st.text_input("Note (location, pot, or reminder)", placeholder="e.g., West-facing terrace, check soil before watering")
+    add_full_now = st.checkbox("Automatically add full growth-cycle checklist reminders to calendar", value=True)
     if st.button("Add Plant", type="primary", use_container_width=True):
+        pid_sel = label_to_id[new_plant_lbl]
         st.session_state.garden_plants.append(
             {
-                "plant_id": label_to_id[new_plant_lbl],
+                "plant_id": pid_sel,
                 "planted_on": new_plant_dt.isoformat(),
                 "note": new_plant_note.strip() or "Added to My Plants",
+                "status": "Growing",
             }
         )
         _save_garden_plants(st.session_state.garden_plants)
-        st.success("Plant added to My Plants and calendar.")
+        if add_full_now:
+            n_added = _add_full_growth_cycle_to_calendar(plant_lookup[pid_sel], new_plant_dt, new_plant_note.strip())
+            st.success(f"Added plant and {n_added} growth-cycle checklist reminders to your calendar!")
+        else:
+            st.success("Plant added to My Plants.")
         st.rerun()
 
     st.markdown("### Your plants & growth timelines")
@@ -790,7 +1223,8 @@ elif section == "My Plants":
         pl = plant_lookup.get(gp["plant_id"])
         if not pl:
             continue
-        age_d = max(1, (date.today() - date.fromisoformat(gp["planted_on"])).days + 1)
+        p_dt = date.fromisoformat(gp["planted_on"])
+        age_d = max(1, (date.today() - p_dt).days + 1)
         cur_stg = get_current_stage_for_plant(pl, age_d)
         all_stgs = get_plant_growth_stages(pl)
         stgs_html = "".join(f"<li><b>{s['label']}:</b> {s['focus']} — <i>{s['feeding']}</i></li>" for s in all_stgs)
@@ -802,17 +1236,38 @@ elif section == "My Plants":
                 {pl['emoji']} {pl['name']} · Day {age_d} · Maturity: {pl['days_to_ready']}
               </div>
               <div style="font-size:0.86rem; color:#76543B; margin-top:2px;">
-                Current stage: <b>{cur_stg['label']}</b> · Note: {gp.get('note', '')}
+                Current stage: <b>{cur_stg['label']}</b> · Status: <b>{gp.get('status', 'Growing')}</b> · Note: {gp.get('note', '')}
               </div>
               <ul style="margin:8px 0 0 0; padding-left:18px; font-size:0.9rem;">{stgs_html}</ul>
             </div>
             """,
             unsafe_allow_html=True,
         )
-        if st.button(f"Remove {pl['name']}", key=f"del_mp_{idx}"):
-            st.session_state.garden_plants.pop(idx)
-            _save_garden_plants(st.session_state.garden_plants)
-            st.rerun()
+
+        b_c1, b_c2, b_c3 = st.columns([2, 1.5, 1])
+        with b_c1:
+            if st.button(f"Add growth reminders to calendar", key=f"sync_cal_{idx}", type="primary", use_container_width=True):
+                cnt_added = _add_full_growth_cycle_to_calendar(pl, p_dt, gp.get("note", ""))
+                st.success(f"Added {cnt_added} reminders for {pl['name']} to your calendar!")
+        with b_c2:
+            st_opts = ["Growing", "Harvested / Grown", "Ruined / Struggled"]
+            cur_st = gp.get("status", "Growing")
+            picked_st = st.selectbox(
+                "Status",
+                st_opts,
+                index=st_opts.index(cur_st) if cur_st in st_opts else 0,
+                key=f"st_sel_{idx}",
+                label_visibility="collapsed",
+            )
+            if picked_st != cur_st:
+                st.session_state.garden_plants[idx]["status"] = picked_st
+                _save_garden_plants(st.session_state.garden_plants)
+                st.rerun()
+        with b_c3:
+            if st.button("Remove", key=f"del_mp_{idx}", use_container_width=True):
+                st.session_state.garden_plants.pop(idx)
+                _save_garden_plants(st.session_state.garden_plants)
+                st.rerun()
 
 
 # ==================== 4. PLANT DOCTOR: ADAPTIVE QUIZ + RANKED REPORT + VIDEO ====================
@@ -946,7 +1401,8 @@ elif section == "Plant Doctor":
                         "plant_id": pl["id"],
                         "title": item["title"],
                         "detail": item["detail"],
-                        "tag": f"Plant Doctor ({item['when']})",
+                        "category": "Plant problem",
+                        "time_slot": "Morning",
                     }
                 )
             st.success(f"Added care checklist steps for {pl['name']} to your calendar!")
@@ -966,3 +1422,8 @@ elif section == "Plant Doctor":
             st.success("Outcome saved.")
         for item in st.session_state.pd_outcomes[:4]:
             st.caption(f"• {item['date']} · {item['plant']}: {item['status']}")
+
+
+# ==================== 5. ACCOUNT, BACKUP & GARDEN REPORT ====================
+elif section == "Account":
+    _render_account_and_insights_panel()
